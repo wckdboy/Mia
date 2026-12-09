@@ -8,6 +8,7 @@ be exposed securely through Tailscale Serve.
 """
 
 import argparse
+import html as html_lib
 import io
 import json
 import os
@@ -21,6 +22,7 @@ import uuid
 import wave
 from collections import OrderedDict
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -119,6 +121,16 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS metrics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT,
+    model TEXT,
+    provider TEXT,
+    ttft_ms REAL,
+    total_ms REAL,
+    out_tokens INTEGER,
+    created_at REAL
+);
 """
 
 
@@ -212,6 +224,7 @@ def _tighten_pauses(wav: bytes, keep_ms: int = 120, min_gap_ms: int = 190, thres
 THINK_TAGS = [
     ("<thinking>", "</thinking>"),
     ("<|channel>thought", "<channel|>"),
+    ("<unused94>thought", "<unused95>"),
     ("<start_of_thought>", "<end_of_thought>"),
     ("<|thought|>", "<|/thought|>"),
 ]
@@ -280,6 +293,144 @@ def detect_language(text: str) -> str:
     da = sum(w in da_words for w in tokens)
     en = sum(w in en_words for w in tokens)
     return "da" if da > en else "en"
+
+
+TOOL_PROMPT = (
+    " You can call tools by replying with exactly one JSON line and nothing else, like "
+    '{"tool":"web_search","query":"..."} or {"tool":"web_fetch","url":"..."} or '
+    '{"tool":"search_chats","query":"..."} or {"tool":"now"}. '
+    "You will get the result, then answer normally. Use a tool only when it truly helps."
+)
+
+TOOL_PREFIX = '{"tool"'
+
+
+class ToolInterceptor:
+    """Holds back a JSON tool-call line from the model stream, passes text through."""
+
+    def __init__(self):
+        self.buf = ""
+        self.fence = None       # held code-fence line that may wrap a tool call
+        self.swallow_fence = False
+
+    @staticmethod
+    def _maybe_call(line: str):
+        s = line.strip()
+        if not s.startswith("{"):
+            return None
+        try:
+            obj = json.loads(s)
+        except json.JSONDecodeError:
+            return None
+        if isinstance(obj, dict) and (obj.get("tool") or obj.get("name")):
+            return obj
+        return None
+
+    def feed(self, text: str) -> tuple[str, Optional[dict]]:
+        self.buf += text
+        out = []
+        call = None
+        while "\n" in self.buf:
+            line, self.buf = self.buf.split("\n", 1)
+            stripped = line.strip()
+            if stripped.startswith("```") and len(stripped) <= 10:
+                if self.swallow_fence:
+                    self.swallow_fence = False
+                elif call is None:
+                    self.fence = line + "\n"
+                continue
+            c = self._maybe_call(line) if call is None else None
+            if c:
+                call = c
+                self.fence = None
+                self.swallow_fence = True
+                continue
+            if self.fence:
+                out.append(self.fence)
+                self.fence = None
+            out.append(line + "\n")
+        if call is not None:
+            if self.buf and self.fence is None:
+                out.append(self.buf)
+                self.buf = ""
+            return "".join(out), call
+        pending = self.buf.lstrip()
+        if pending and TOOL_PREFIX.startswith(pending[: len(TOOL_PREFIX)]):
+            return "".join(out), None
+        if self.fence is None:
+            out.append(self.buf)
+            self.buf = ""
+        return "".join(out), None
+
+    def flush(self) -> tuple[str, Optional[dict]]:
+        rest, self.buf = self.buf, ""
+        if self.fence:
+            rest = self.fence + rest
+            self.fence = None
+        call = self._maybe_call(rest)
+        return ("", call) if call else (rest, None)
+
+
+def _strip_html(s: str) -> str:
+    s = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", s, flags=re.S | re.I)
+    s = re.sub(r"<[^>]+>", " ", s)
+    return re.sub(r"\s+", " ", html_lib.unescape(s)).strip()
+
+
+def tool_web_search(query: str) -> str:
+    try:
+        r = httpx.get(
+            "https://html.duckduckgo.com/html/", params={"q": query}, timeout=12,
+            headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"},
+            follow_redirects=True,
+        )
+        html = r.text
+    except Exception as e:  # noqa: BLE001
+        return f"search failed: {e}"
+    items = []
+    blocks = re.split(r'<a[^>]+class="result__a"', html)
+    for block in blocks[1:]:
+        m = re.search(r'href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
+        if not m:
+            continue
+        url, title = m.group(1), _strip_html(m.group(2))
+        sn = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', block, re.S)
+        snippet = _strip_html(sn.group(1)) if sn else ""
+        items.append(f"- {title}\n  {url}\n  {snippet[:220]}")
+        if len(items) >= 4:
+            break
+    return "\n".join(items) if items else "No results."
+
+
+def tool_web_fetch(url: str) -> str:
+    try:
+        r = httpx.get(url, timeout=15, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"})
+        return _strip_html(r.text)[:3500]
+    except Exception as e:  # noqa: BLE001
+        return f"fetch failed: {e}"
+
+
+def tool_search_chats(query: str) -> str:
+    like = f"%{query}%"
+    rows = db.q(
+        "SELECT c.title, m.role, substr(m.content, 1, 200) AS snippet FROM messages m "
+        "JOIN conversations c ON c.id = m.conversation_id WHERE m.content LIKE ? "
+        "ORDER BY m.id DESC LIMIT 5", (like,),
+    )
+    return "\n".join(f"- [{r['title']}] {r['role']}: {r['snippet']}" for r in rows) or "No matching chats."
+
+
+def run_tool(call: dict) -> tuple[str, str]:
+    name = call.get("tool") or call.get("name") or ""
+    if name == "web_search":
+        return "Searching the web", tool_web_search(str(call.get("query", "")))
+    if name == "web_fetch":
+        return "Reading a web page", tool_web_fetch(str(call.get("url", "")))
+    if name == "search_chats":
+        return "Searching past chats", tool_search_chats(str(call.get("query", "")))
+    if name == "now":
+        return "Checking the time", datetime.now().strftime("%A %d %B %Y, %H:%M")
+    return "Unknown tool", f"Unknown tool: {name}"
 
 
 class Engines:
@@ -355,7 +506,11 @@ class Engines:
 
         lm, tok = self.get_lm(model_key)
         cache_key = f"{model_key}:{conv_id}"
-        ids = tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=True)
+        try:
+            ids = tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=True,
+                                          enable_thinking=False)
+        except Exception:  # template without thinking control
+            ids = tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=True)
 
         sampler = make_sampler(temp=temperature, top_p=0.95)
         detok = NaiveStreamingDetokenizer(tok)
@@ -595,6 +750,8 @@ class ChatRequest(BaseModel):
     temperature: float = 0.7
     tone: str = "warm"
     continuation: bool = False
+    regenerate: bool = False
+    tools: bool = True
 
 
 class TTSRequest(BaseModel):
@@ -634,6 +791,35 @@ def list_models():
         {"key": key, "label": spec["label"], "available": spec["path"].exists()}
         for key, spec in LOCAL_MODELS.items()
     ]
+
+
+@api.get("/api/metrics")
+def metrics():
+    return db.q(
+        "SELECT model, provider, COUNT(*) AS turns, "
+        "ROUND(AVG(ttft_ms)) AS avg_ttft_ms, ROUND(AVG(total_ms)) AS avg_total_ms, "
+        "ROUND(AVG(out_tokens / MAX(total_ms / 1000.0, 0.001)), 1) AS avg_tok_s "
+        "FROM metrics GROUP BY model, provider ORDER BY turns DESC LIMIT 12"
+    )
+
+
+@api.get("/api/search")
+def search(q: str = ""):
+    q = q.strip()
+    if len(q) < 2:
+        return {"conversations": [], "messages": []}
+    like = f"%{q}%"
+    return {
+        "conversations": db.q(
+            "SELECT id, title, updated_at FROM conversations WHERE title LIKE ? "
+            "ORDER BY updated_at DESC LIMIT 8", (like,)
+        ),
+        "messages": db.q(
+            "SELECT m.conversation_id AS id, c.title, m.role, substr(m.content, 1, 160) AS snippet, "
+            "m.created_at FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+            "WHERE m.content LIKE ? ORDER BY m.id DESC LIMIT 12", (like,)
+        ),
+    }
 
 
 @api.get("/api/conversations")
@@ -769,10 +955,17 @@ async def chat(body: ChatRequest):
     if not conv:
         raise HTTPException(404, "conversation not found")
     text = body.text.strip()
-    if not text and not body.continuation:
+    if not text and not body.continuation and not body.regenerate:
         raise HTTPException(400, "empty message")
 
-    if not body.continuation:
+    if body.regenerate:
+        last = db.one(
+            "SELECT id FROM messages WHERE conversation_id=? AND role='assistant' ORDER BY id DESC LIMIT 1",
+            (conv["id"],),
+        )
+        if last:
+            db.x("DELETE FROM messages WHERE id=?", (last["id"],))
+    elif not body.continuation:
         db.x(
             "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
             (conv["id"], "user", text, time.time()),
@@ -783,7 +976,7 @@ async def chat(body: ChatRequest):
     history = db.q(
         "SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id", (conv["id"],)
     )
-    messages = [{"role": "system", "content": SYSTEM_PROMPTS.get(body.tone, SYSTEM_PROMPT)}] + history[-10:]
+    messages = [{"role": "system", "content": SYSTEM_PROMPTS.get(body.tone, SYSTEM_PROMPT) + (TOOL_PROMPT if body.tools else "")}] + history[-10:]
     if body.continuation:
         messages.append({
             "role": "user",
@@ -805,28 +998,69 @@ async def chat(body: ChatRequest):
     def worker():
         chunks: list[str] = []
         rf = ReasoningFilter()
+        started = time.time()
+        first_at = None
+        pending = messages
+
+        def emit(text: str):
+            nonlocal first_at
+            if not text:
+                return
+            if first_at is None:
+                first_at = time.time()
+            chunks.append(text)
+            loop.call_soon_threadsafe(queue.put_nowait, ("delta", text))
+
         try:
-            if provider:
-                stream = engines.stream_remote(provider, messages, max_tokens=max(body.max_tokens, 64))
-            else:
-                stream = engines.stream_local(
-                    conv["model"] or DEFAULT_MODEL, conv["id"], messages,
-                    max_tokens=body.max_tokens, temperature=body.temperature,
-                )
-            for delta in stream:
-                clean = rf.feed(delta)
-                if not clean:
-                    continue
-                chunks.append(clean)
-                loop.call_soon_threadsafe(queue.put_nowait, ("delta", clean))
-            tail = rf.flush()
-            if tail:
-                chunks.append(tail)
-                loop.call_soon_threadsafe(queue.put_nowait, ("delta", tail))
+            for _round in range(3):
+                ti = ToolInterceptor()
+                call = None
+                if provider:
+                    gen = engines.stream_remote(provider, pending, max_tokens=max(body.max_tokens, 64))
+                else:
+                    gen = engines.stream_local(
+                        conv["model"] or DEFAULT_MODEL, conv["id"], pending,
+                        max_tokens=body.max_tokens, temperature=body.temperature,
+                    )
+                try:
+                    for delta in gen:
+                        visible, tool_call = ti.feed(rf.feed(delta))
+                        emit(visible)
+                        if tool_call:
+                            call = tool_call
+                            break
+                finally:
+                    gen.close()
+                tail, late_call = ti.flush()
+                emit(tail)
+                call = call or late_call
+                if not call or not body.tools:
+                    break
+                label, result = run_tool(call)
+                loop.call_soon_threadsafe(queue.put_nowait, ("status", label))
+                pending = pending + [
+                    {"role": "assistant", "content": json.dumps(call, ensure_ascii=False)},
+                    {"role": "user", "content": f"Tool result ({call.get('tool') or call.get('name')}): {result}"},
+                ]
+                if not provider:
+                    engines.caches.pop(f"{conv['model'] or DEFAULT_MODEL}:{conv['id']}", None)
         except Exception as e:  # noqa: BLE001
             loop.call_soon_threadsafe(queue.put_nowait, ("error", str(e)))
         finally:
             reply = "".join(chunks).strip()
+            total_ms = (time.time() - started) * 1000
+            ttft_ms = ((first_at or time.time()) - started) * 1000
+            try:
+                db.x(
+                    "INSERT INTO metrics (conversation_id, model, provider, ttft_ms, total_ms, out_tokens, created_at) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (conv["id"],
+                     provider["model"] if provider else (conv["model"] or DEFAULT_MODEL),
+                     provider["name"] if provider else "local",
+                     round(ttft_ms, 1), round(total_ms, 1), max(1, len(reply) // 4), time.time()),
+                )
+            except Exception:  # noqa: BLE001
+                pass
             if reply:
                 db.x(
                     "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
@@ -842,6 +1076,8 @@ async def chat(body: ChatRequest):
             kind, payload = await queue.get()
             if kind == "delta":
                 yield f"data: {json.dumps({'type': 'delta', 'text': payload})}\n\n"
+            elif kind == "status":
+                yield f"data: {json.dumps({'type': 'status', 'label': payload})}\n\n"
             elif kind == "error":
                 yield f"data: {json.dumps({'type': 'error', 'message': payload})}\n\n"
             else:

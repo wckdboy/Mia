@@ -216,8 +216,17 @@ function addMeta(el, text, stats) {
   const timing = stats ? `<span class="timing">${stats.ttft.toFixed(2)}s first · ${stats.total.toFixed(1)}s total</span>` : "";
   meta.innerHTML = `<button class="replay" title="Play again">
       <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v-1a8 8 0 1 1 2.3 5.6"/><path d="M3 4v7h7"/></svg> replay</button>
-      <button class="copy" title="Copy text">copy</button>${timing}`;
+      <button class="copy" title="Copy text">copy</button>
+      ${stats ? '<button class="regen" title="Regenerate">again</button>' : ""}${timing}`;
   meta.querySelector(".replay").addEventListener("click", () => replay(el, text));
+  meta.querySelector(".regen")?.addEventListener("click", () => {
+    el.remove();
+    if (state.conv) {
+      const idx = state.conv.messages.map((m) => m.role).lastIndexOf("assistant");
+      if (idx >= 0) state.conv.messages.splice(idx, 1);
+    }
+    send({ regenerate: true });
+  });
   meta.querySelector(".copy").addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(text); toast("Copied"); }
     catch { toast("Copy failed"); }
@@ -235,15 +244,17 @@ function scrollBottom(force = false) {
 
 async function send(opts = {}) {
   const continuation = !!opts.continuation;
+  const regenerate = !!opts.regenerate;
+  const isUserTurn = !continuation && !regenerate;
   const input = $("#input");
-  const text = continuation ? "" : input.value.trim();
+  const text = isUserTurn ? input.value.trim() : "";
   if (state.streaming) return;
-  if (!continuation && !text) return;
+  if (isUserTurn && !text) return;
   const convId = state.conv.id;
   const t0 = performance.now();
   let ttftMs = 0;
   audioUnlock();
-  if (!continuation) {
+  if (isUserTurn) {
     input.value = "";
     autoGrow();
     updateSend();
@@ -261,13 +272,19 @@ async function send(opts = {}) {
   state.abort = new AbortController();
 
   try {
-    await streamChat(state.conv.id, text, continuation, state.abort.signal, (ev) => {
+    await streamChat(state.conv.id, text, continuation, regenerate, state.abort.signal, (ev) => {
       if (ev.type === "delta") {
         if (!started) { started = true; textEl.textContent = ""; ttftMs = performance.now() - t0; }
         full += ev.text;
         textEl.textContent = full;
         scrollBottom();
         bufferForSpeech(ev.text, bubble);
+      } else if (ev.type === "status") {
+        const st = document.createElement("div");
+        st.className = "tool-status";
+        st.textContent = "🔎 " + ev.label + "…";
+        bubble.querySelector(".body").insertBefore(st, textEl);
+        scrollBottom();
       } else if (ev.type === "error") {
         textEl.textContent = full + `\n[error: ${ev.message}]`;
       }
@@ -283,19 +300,19 @@ async function send(opts = {}) {
   updateSend();
   const conv = state.convs.find((x) => x.id === convId);
   if (state.conv && state.conv.id === convId) {
-    if (!continuation) state.conv.messages.push({ role: "user", content: text });
+    if (isUserTurn) state.conv.messages.push({ role: "user", content: text });
     state.conv.messages.push({ role: "assistant", content: full });
   }
   if (conv && conv.title === "New chat" && text) { conv.title = text.slice(0, 60); renderConvList(); }
   if (!state.playing && !state.audioQueue.length) maybeListen();
 }
 
-async function streamChat(convId, text, continuation, signal, onEvent) {
+async function streamChat(convId, text, continuation, regenerate, signal, onEvent) {
   const res = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal,
-    body: JSON.stringify({ conversation_id: convId, text, continuation, tone: state.settings.tone }),
+    body: JSON.stringify({ conversation_id: convId, text, continuation, regenerate, tone: state.settings.tone }),
   });
   if (!res.ok || !res.body) throw new Error(`chat failed (${res.status})`);
   const reader = res.body.getReader();
@@ -691,6 +708,45 @@ function openSettings() {
   renderVoiceOptions();
   renderProviders();
   $("#settingsDialog").showModal();
+  api("/api/metrics").then((rows) => {
+    const box = $("#metricsBox");
+    if (!rows.length) { box.innerHTML = ""; return; }
+    box.innerHTML = "<table><tr><th>model</th><th>turns</th><th>first</th><th>total</th><th>tok/s</th></tr>" +
+      rows.map((r) => `<tr><td>${escapeHtml(r.model)}</td><td>${r.turns}</td><td>${(r.avg_ttft_ms / 1000).toFixed(2)}s</td><td>${(r.avg_total_ms / 1000).toFixed(1)}s</td><td>${r.avg_tok_s ?? "–"}</td></tr>`).join("") +
+      "</table>";
+  }).catch(() => {});
+}
+
+function renderSearchResults(r) {
+  const box = $("#searchResults");
+  box.innerHTML = "";
+  const add = (label, sub, id) => {
+    const b = document.createElement("button");
+    b.className = "sr-item";
+    b.innerHTML = `<b>${escapeHtml(label)}</b><span>${escapeHtml(sub)}</span>`;
+    b.addEventListener("click", () => {
+      openConversation(id);
+      box.innerHTML = "";
+      $("#convSearch").value = "";
+    });
+    box.appendChild(b);
+  };
+  r.conversations.forEach((c) => add(c.title, "conversation", c.id));
+  r.messages.forEach((m) => add(m.title, `${m.role}: ${m.snippet}`, m.id));
+  if (!r.conversations.length && !r.messages.length) box.innerHTML = `<div class="sr-item">No matches</div>`;
+}
+
+function exportConversation() {
+  if (!state.conv) return;
+  const lines = [`# ${state.conv.title}`, ""];
+  for (const m of state.conv.messages) lines.push(`**${m.role}:** ${m.content}`, "");
+  const blob = new Blob([lines.join("\n")], { type: "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = (state.conv.title || "chat").replace(/[^\w\- æøåÆØÅ]+/g, "").trim().slice(0, 40) + ".md";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast("Exported");
 }
 
 function renderVoiceOptions() {
@@ -862,6 +918,15 @@ function bindUI() {
   $("#openSettings").addEventListener("click", openSettings);
   $("#openSettings2").addEventListener("click", openSettings);
   $("#closeSettings").addEventListener("click", () => $("#settingsDialog").close());
+  $("#convSearch").addEventListener("input", (e) => {
+    clearTimeout(state.searchTimer);
+    const q = e.target.value.trim();
+    if (q.length < 2) { $("#searchResults").innerHTML = ""; return; }
+    state.searchTimer = setTimeout(async () => {
+      try { renderSearchResults(await api("/api/search?q=" + encodeURIComponent(q))); } catch {}
+    }, 250);
+  });
+  $("#exportBtn").addEventListener("click", exportConversation);
   $("#micBtn").addEventListener("click", toggleRecording);
   $("#sendBtn").addEventListener("click", () => {
     if (state.streaming) { if (state.abort) state.abort.abort(); return; }
@@ -884,7 +949,9 @@ function bindUI() {
   $("#callToggle").addEventListener("click", () => {
     state.settings.callMode = !state.settings.callMode;
     saveSettings();
-    if (state.settings.callMode && !state.recording && !state.streaming && !state.playing) toggleRecording();
+    if (state.settings.callMode && !state.streaming && !state.playing) {
+      send({ continuation: true });  // Mia opens the call, then listens
+    }
   });
   $("#continuityToggle").addEventListener("click", () => {
     state.settings.continuity = !state.settings.continuity;
