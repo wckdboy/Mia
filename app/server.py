@@ -154,6 +154,63 @@ def _wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
     return buf.getvalue()
 
 
+THINK_TAGS = [
+    ("<thinking>", "</thinking>"),
+    ("<|channel>thought", "<channel|>"),
+    ("<start_of_thought>", "<end_of_thought>"),
+    ("<|thought|>", "<|/thought|>"),
+]
+
+
+class ReasoningFilter:
+    """Streaming stripper for chain-of-thought blocks in model output."""
+
+    def __init__(self):
+        self.buf = ""
+        self.closing = None
+
+    @staticmethod
+    def _partial(buf: str, tag: str) -> int:
+        for k in range(min(len(buf), len(tag) - 1), 0, -1):
+            if buf.endswith(tag[:k]):
+                return k
+        return 0
+
+    def feed(self, text: str) -> str:
+        self.buf += text
+        out = []
+        while True:
+            if self.closing:
+                idx = self.buf.find(self.closing)
+                if idx < 0:
+                    keep = self._partial(self.buf, self.closing)
+                    self.buf = self.buf[-keep:] if keep else ""
+                    break
+                self.buf = self.buf[idx + len(self.closing):]
+                self.closing = None
+            else:
+                best = None
+                for opening, closing in THINK_TAGS:
+                    i = self.buf.find(opening)
+                    if i >= 0 and (best is None or i < best[0]):
+                        best = (i, opening, closing)
+                if best is None:
+                    keep = max((self._partial(self.buf, o) for o, _ in THINK_TAGS), default=0)
+                    out.append(self.buf[:-keep] if keep else self.buf)
+                    self.buf = self.buf[-keep:] if keep else ""
+                    break
+                i, opening, closing = best
+                out.append(self.buf[:i])
+                self.buf = self.buf[i + len(opening):]
+                self.closing = closing
+        return "".join(out)
+
+    def flush(self) -> str:
+        rest = self.buf
+        self.buf = ""
+        return "" if self.closing else rest
+
+
 class Engines:
     def __init__(self):
         self.lms: dict[str, tuple] = {}
@@ -631,6 +688,7 @@ async def chat(body: ChatRequest):
 
     def worker():
         chunks: list[str] = []
+        rf = ReasoningFilter()
         try:
             if provider:
                 stream = engines.stream_remote(provider, messages, max_tokens=max(body.max_tokens, 64))
@@ -640,8 +698,15 @@ async def chat(body: ChatRequest):
                     max_tokens=body.max_tokens, temperature=body.temperature,
                 )
             for delta in stream:
-                chunks.append(delta)
-                loop.call_soon_threadsafe(queue.put_nowait, ("delta", delta))
+                clean = rf.feed(delta)
+                if not clean:
+                    continue
+                chunks.append(clean)
+                loop.call_soon_threadsafe(queue.put_nowait, ("delta", clean))
+            tail = rf.flush()
+            if tail:
+                chunks.append(tail)
+                loop.call_soon_threadsafe(queue.put_nowait, ("delta", tail))
         except Exception as e:  # noqa: BLE001
             loop.call_soon_threadsafe(queue.put_nowait, ("error", str(e)))
         finally:
