@@ -17,6 +17,7 @@ const EN_VOICES = [
   ["am_michael", "Michael · male"],
   ["am_adam", "Adam · male"],
   ["bf_emma", "Emma · British female"],
+  ["sesame", "Sesame · conversational (slower)"],
 ];
 const DA_VOICES = [
   ["da_natural", "Danish · natural (slower)"],

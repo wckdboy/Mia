@@ -131,6 +131,15 @@ CREATE TABLE IF NOT EXISTS metrics (
     out_tokens INTEGER,
     created_at REAL
 );
+CREATE TABLE IF NOT EXISTS voice_metrics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT,
+    stt_ms REAL,
+    llm_ttft_ms REAL,
+    tts_ms REAL,
+    e2e_ms REAL,
+    created_at REAL
+);
 """
 
 
@@ -440,6 +449,8 @@ class Engines:
         self.asr_da = None
         self.tts = None
         self.tts_da = None
+        self.csm = None
+        self.csm_ref_text = None
         self.lm_lock = threading.Lock()
         self.audio_lock = threading.Lock()
         self.caches: OrderedDict[str, dict] = OrderedDict()
@@ -636,7 +647,9 @@ class Engines:
         if hit is not None:
             self.tts_cache.move_to_end(key)
             return hit
-        if language == "da" or voice.startswith("da_"):
+        if voice == "sesame":
+            wav = self._synthesize_csm(text)
+        elif language == "da" or voice.startswith("da_"):
             wav = self._synthesize_da(text, speed, voice)
         else:
             chunks = []
@@ -651,6 +664,23 @@ class Engines:
         while len(self.tts_cache) > 64:
             self.tts_cache.popitem(last=False)
         return wav
+
+    def _synthesize_csm(self, text: str) -> bytes:
+        """Sesame CSM-1B conversational voice (natural, but slower than Kokoro)."""
+        prompt = MODELS / "csm-1b/prompts/conversational_a.wav"
+        if self.csm is None:
+            from mlx_audio.tts.utils import load_model as load_tts
+
+            t = time.time()
+            log("loading Sesame CSM-1B voice...")
+            self.csm = load_tts(str(MODELS / "csm-1b"))
+            log(f"  Sesame voice ready in {time.time() - t:.1f}s")
+        if self.csm_ref_text is None:
+            with self.audio_lock:
+                self.csm_ref_text = (self.asr.generate(str(prompt), language="en", transcript_mode="clean").text or "").strip()
+        with self.audio_lock:
+            r = next(iter(self.csm.generate(text, ref_audio=str(prompt), ref_text=self.csm_ref_text)))
+        return _wav_bytes(np.array(r.audio), getattr(r, "sample_rate", 24000) or 24000)
 
     def _synthesize_da(self, text: str, speed: float = 1.0, voice: str = "da_natural") -> bytes:
         """Danish TTS: natural Chatterbox clone, fast Piper, then macOS Sara."""
@@ -800,6 +830,34 @@ def metrics():
         "ROUND(AVG(ttft_ms)) AS avg_ttft_ms, ROUND(AVG(total_ms)) AS avg_total_ms, "
         "ROUND(AVG(out_tokens / MAX(total_ms / 1000.0, 0.001)), 1) AS avg_tok_s "
         "FROM metrics GROUP BY model, provider ORDER BY turns DESC LIMIT 12"
+    )
+
+
+class VoiceMetric(BaseModel):
+    conversation_id: Optional[str] = None
+    stt_ms: float
+    llm_ttft_ms: float
+    tts_ms: float
+    e2e_ms: float
+
+
+@api.post("/api/metrics/voice")
+def record_voice_metric(body: VoiceMetric):
+    db.x(
+        "INSERT INTO voice_metrics (conversation_id, stt_ms, llm_ttft_ms, tts_ms, e2e_ms, created_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (body.conversation_id, body.stt_ms, body.llm_ttft_ms, body.tts_ms, body.e2e_ms, time.time()),
+    )
+    return {"ok": True}
+
+
+@api.get("/api/metrics/voice")
+def voice_metrics():
+    return db.q(
+        "SELECT COUNT(*) AS runs, ROUND(AVG(stt_ms)) AS avg_stt_ms, "
+        "ROUND(AVG(llm_ttft_ms)) AS avg_llm_ttft_ms, ROUND(AVG(tts_ms)) AS avg_tts_ms, "
+        "ROUND(AVG(e2e_ms)) AS avg_e2e_ms, ROUND(MIN(e2e_ms)) AS best_e2e_ms "
+        "FROM voice_metrics"
     )
 
 
@@ -1011,29 +1069,32 @@ async def chat(body: ChatRequest):
             chunks.append(text)
             loop.call_soon_threadsafe(queue.put_nowait, ("delta", text))
 
+        def run_round(pending_msgs: list[dict], max_tokens: int, model_key: str | None = None):
+            ti = ToolInterceptor()
+            call = None
+            if provider:
+                gen = engines.stream_remote(provider, pending_msgs, max_tokens=max(max_tokens, 64))
+            else:
+                gen = engines.stream_local(
+                    model_key or conv["model"] or DEFAULT_MODEL, conv["id"], pending_msgs,
+                    max_tokens=max_tokens, temperature=body.temperature,
+                )
+            try:
+                for delta in gen:
+                    visible, tool_call = ti.feed(rf.feed(delta))
+                    emit(visible)
+                    if tool_call:
+                        call = tool_call
+                        break
+            finally:
+                gen.close()
+            tail, late_call = ti.flush()
+            emit(tail)
+            return call or late_call
+
         try:
             for _round in range(3):
-                ti = ToolInterceptor()
-                call = None
-                if provider:
-                    gen = engines.stream_remote(provider, pending, max_tokens=max(body.max_tokens, 64))
-                else:
-                    gen = engines.stream_local(
-                        conv["model"] or DEFAULT_MODEL, conv["id"], pending,
-                        max_tokens=body.max_tokens, temperature=body.temperature,
-                    )
-                try:
-                    for delta in gen:
-                        visible, tool_call = ti.feed(rf.feed(delta))
-                        emit(visible)
-                        if tool_call:
-                            call = tool_call
-                            break
-                finally:
-                    gen.close()
-                tail, late_call = ti.flush()
-                emit(tail)
-                call = call or late_call
+                call = run_round(pending, body.max_tokens)
                 if not call or not body.tools:
                     break
                 label, result = run_tool(call)
@@ -1044,6 +1105,15 @@ async def chat(body: ChatRequest):
                 ]
                 if not provider:
                     engines.caches.pop(f"{conv['model'] or DEFAULT_MODEL}:{conv['id']}", None)
+            if not chunks and not body.continuation:
+                # the model spent its whole budget reasoning; ask once for a direct answer
+                pending = pending + [{"role": "user", "content": "Answer directly and briefly in plain spoken text, without reasoning."}]
+                run_round(pending, max(body.max_tokens, 220))
+            if not chunks and not body.continuation and not provider:
+                # still nothing: fall back to the larger model once
+                active = conv["model"] or DEFAULT_MODEL
+                if active != "medgemma-27b-4bit":
+                    run_round(pending, 200, model_key="medgemma-27b-4bit")
         except Exception as e:  # noqa: BLE001
             loop.call_soon_threadsafe(queue.put_nowait, ("error", str(e)))
         finally:
