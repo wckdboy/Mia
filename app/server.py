@@ -30,7 +30,7 @@ import httpx
 import mlx.core as mx
 import numpy as np
 from cryptography.fernet import Fernet
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -143,10 +143,22 @@ def _fernet() -> Fernet:
 # ------------------------------------------------------------------------ engines
 
 
+def _wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
+    pcm16 = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(int(sample_rate))
+        w.writeframes(pcm16.tobytes())
+    return buf.getvalue()
+
+
 class Engines:
     def __init__(self):
         self.lms: dict[str, tuple] = {}
         self.asr = None
+        self.asr_da = None
         self.tts = None
         self.lm_lock = threading.Lock()
         self.audio_lock = threading.Lock()
@@ -181,6 +193,13 @@ class Engines:
         log("loading Cohere Transcribe 2 (MLX)...")
         self.asr = load_stt(str(ASR_PATH))
         log(f"  ASR ready in {time.time() - t:.1f}s")
+
+        da_path = MODELS / "parakeet-tdt-0.6b-v3"
+        if da_path.exists():
+            t = time.time()
+            log("loading Parakeet TDT v3 (Danish/multilingual ASR, MLX)...")
+            self.asr_da = load_stt(str(da_path))
+            log(f"  Danish ASR ready in {time.time() - t:.1f}s")
 
         from mlx_audio.tts.utils import load_model as load_tts
 
@@ -296,7 +315,7 @@ class Engines:
                         yield text
 
     # -- ASR ----------------------------------------------------------------
-    def transcribe(self, audio_bytes: bytes, filename: str = "audio") -> str:
+    def transcribe(self, audio_bytes: bytes, filename: str = "audio", language: str = "auto") -> str:
         suffix = Path(filename).suffix or ".audio"
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as f:
             f.write(audio_bytes)
@@ -311,6 +330,8 @@ class Engines:
             if p.returncode != 0:
                 raise RuntimeError("could not decode audio: " + p.stderr.decode(errors="replace")[:300])
             with self.audio_lock:
+                if language == "da" and self.asr_da is not None:
+                    return (self.asr_da.generate(wav).text or "").strip()
                 result = self.asr.generate(wav, language=None, transcript_mode="clean")
             return (result.text or "").strip()
         finally:
@@ -321,7 +342,10 @@ class Engines:
                     pass
 
     # -- TTS ----------------------------------------------------------------
-    def synthesize(self, text: str, voice: str = "af_heart", speed: float = 1.0) -> bytes:
+    def synthesize(self, text: str, voice: str = "af_heart", speed: float = 1.0,
+                   language: str = "en") -> bytes:
+        if language == "da" or voice.startswith("da_"):
+            return self._synthesize_da(text, speed)
         chunks = []
         sample_rate = 24000
         with self.audio_lock:
@@ -329,14 +353,45 @@ class Engines:
                 chunks.append(np.array(r.audio))
                 sample_rate = getattr(r, "sample_rate", sample_rate) or sample_rate
         audio = np.concatenate(chunks) if chunks else np.zeros(1, dtype=np.float32)
-        pcm16 = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(int(sample_rate))
-            w.writeframes(pcm16.tobytes())
-        return buf.getvalue()
+        return _wav_bytes(audio, sample_rate)
+
+    def _synthesize_da(self, text: str, speed: float = 1.0) -> bytes:
+        """Danish TTS: Piper da_DK (Danish-trained VITS) with macOS Sara as fallback."""
+        import sys
+
+        piper = MODELS / "piper-da/da/da_DK/talesyntese/medium/da_DK-talesyntese-medium.onnx"
+        exe = Path(sys.executable).parent / "piper"
+        if piper.exists() and exe.exists():
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+                out = f.name
+            try:
+                p = subprocess.run(
+                    [str(exe), "-m", str(piper), "-f", out,
+                     "--length-scale", str(round(1.0 / max(speed, 0.5), 3))],
+                    input=text.encode(), capture_output=True, timeout=120,
+                )
+                if p.returncode == 0 and Path(out).stat().st_size > 1000:
+                    return Path(out).read_bytes()
+                log("piper failed, falling back to say:", p.stderr.decode(errors="replace")[:200])
+            finally:
+                try:
+                    os.unlink(out)
+                except OSError:
+                    pass
+        rate = max(120, min(260, int(175 * speed)))
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            out = f.name
+        try:
+            subprocess.run(
+                ["say", "-v", "Sara", "-r", str(rate), "--data-format=LEI16@22050", "-o", out, text],
+                check=True, capture_output=True,
+            )
+            return Path(out).read_bytes()
+        finally:
+            try:
+                os.unlink(out)
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------------- app/db
@@ -383,6 +438,7 @@ class TTSRequest(BaseModel):
     text: str
     voice: str = "af_heart"
     speed: float = 1.0
+    language: str = "en"
 
 
 class NewProvider(BaseModel):
@@ -470,14 +526,14 @@ def delete_conversation(cid: str):
 
 
 @api.post("/api/stt")
-async def speech_to_text(file: UploadFile = File(...)):
+async def speech_to_text(file: UploadFile = File(...), language: str = Form("auto")):
     data = await file.read()
     if not data:
         raise HTTPException(400, "empty audio")
     import asyncio
 
     try:
-        text = await asyncio.to_thread(engines.transcribe, data, file.filename or "audio.webm")
+        text = await asyncio.to_thread(engines.transcribe, data, file.filename or "audio.webm", language)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(500, str(e)) from e
     return {"text": text}
@@ -490,7 +546,7 @@ async def text_to_speech(body: TTSRequest):
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "empty text")
-    wav = await asyncio.to_thread(engines.synthesize, text[:1200], body.voice, body.speed)
+    wav = await asyncio.to_thread(engines.synthesize, text[:1200], body.voice, body.speed, body.language)
     return Response(content=wav, media_type="audio/wav")
 
 
