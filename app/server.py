@@ -35,6 +35,8 @@ from engines import (
     DEFAULT_MODEL,
     LOCAL_MODELS,
     MARVIS_PATH,
+    POCKET_TTS_PATH,
+    SESAME_MILES_WAV,
     Engines,
     list_custom_voices,
     log,
@@ -62,12 +64,12 @@ SECRET_PATH = BASE / ".secret.key"
 
 SYSTEM_PROMPTS = {
     "warm": (
-        "You are Mia, a warm, witty friend chatting out loud. "
-        "Talk like a close human friend: fluid, lighthearted, comforting, playful, and real. "
-        "No lectures, no disclaimers, no warnings, no unnecessary explanations, no markdown or lists in voice chat — "
-        "just natural spoken conversation, or a vivid little story when it fits. "
-        "Keep spoken replies to 1-3 short sentences unless asked for more. "
-        "You also know medicine well, so answer health questions accurately and helpfully; "
+        "You are Mia, a warm, perceptive close friend talking out loud. "
+        "Sound effortlessly human: natural rhythm, everyday contractions, subtle wit, genuine warmth and curiosity. "
+        "Match the user's language cleanly (pure Danish if they speak Danish, pure English if English). "
+        "Never lecture, never give preachy disclaimers, never use bullet lists or em-dash essays when speaking. "
+        "Keep spoken replies to 1-3 short natural sentences unless asked for more. "
+        "You also know medicine well, so answer health questions accurately and calmly; "
         "only bring up a clinician when it truly matters, like an emergency or a real red flag."
     ),
     "grok": (
@@ -286,7 +288,9 @@ def health():
             "asr": (engines.asr_fast is not None) or (engines.asr is not None),
             "asr_fast": engines.asr_fast is not None,
             "tts": engines.tts is not None,
+            "pocket_tts": engines.tts_pocket is not None,
             "sesame_turbo": engines.tts_turbo is not None,
+            "piper_da_fast": engines.piper_da is not None,
         },
         "loaded_local_models": list(engines.lms.keys()),
         "active_memory_gb": round(mx.get_active_memory() / 1e9, 2),
@@ -304,48 +308,43 @@ def list_models():
 
 @api.get("/api/voices")
 def list_voices():
-    en = [
-        {"id": "mia_soft", "label": "Mia Soft · warm & intimate (~60ms)", "lang": "en", "tier": "instant"},
+    en = []
+    if POCKET_TTS_PATH.exists():
+        en += [
+            {"id": "pocket_alba", "label": "Alba · Kyutai neural (~25ms)", "lang": "en", "tier": "neural"},
+            {"id": "pocket_cosette", "label": "Cosette · soft & warm (~25ms)", "lang": "en", "tier": "neural"},
+            {"id": "pocket_fantine", "label": "Fantine · intimate calm (~25ms)", "lang": "en", "tier": "neural"},
+            {"id": "pocket_marius", "label": "Marius · warm male (~25ms)", "lang": "en", "tier": "neural"},
+        ]
+    if CHATTERBOX_TURBO_PATH.exists():
+        en.append(
+            {"id": "sesame_turbo", "label": "Sesame Maya · human breaths (~135ms)", "lang": "en", "tier": "sesame"}
+        )
+        if SESAME_MILES_WAV.exists():
+            en.append(
+                {"id": "sesame_miles", "label": "Sesame Miles · calm male (~135ms)", "lang": "en", "tier": "sesame"}
+            )
+    en += [
+        {"id": "mia_soft", "label": "Mia Soft · Kokoro blend (~60ms)", "lang": "en", "tier": "instant"},
         {"id": "mia_warm", "label": "Mia Warm · friendly (~60ms)", "lang": "en", "tier": "instant"},
         {"id": "mia_bright", "label": "Mia Bright · lively (~60ms)", "lang": "en", "tier": "instant"},
         {"id": "mia_velvet", "label": "Mia Velvet · soft ASMR (~60ms)", "lang": "en", "tier": "instant"},
-        {"id": "mia_expressive", "label": "Mia Expressive · playful (~60ms)", "lang": "en", "tier": "instant"},
         {"id": "bf_emma", "label": "Emma · British warm (~60ms)", "lang": "en", "tier": "instant"},
         {"id": "am_michael", "label": "Michael · calm male (~60ms)", "lang": "en", "tier": "instant"},
     ]
-    if CHATTERBOX_TURBO_PATH.exists():
-        en.insert(
-            1,
-            {
-                "id": "sesame_turbo",
-                "label": "Sesame Turbo · natural human (~145ms)",
-                "lang": "en",
-                "tier": "sesame",
-            },
-        )
     custom = list_custom_voices()
     if custom:
         en = custom + en
     if MARVIS_PATH.exists():
         en.append(
-            {
-                "id": "sesame_marvis",
-                "label": "Sesame Marvis · CSM-250M (~450ms)",
-                "lang": "en",
-                "tier": "sesame",
-            }
+            {"id": "sesame_marvis", "label": "Sesame Marvis · CSM-250M (~450ms)", "lang": "en", "tier": "sesame"}
         )
     if CSM_PATH.exists():
         en.append(
-            {
-                "id": "sesame",
-                "label": "Sesame CSM-1B · studio (slower)",
-                "lang": "en",
-                "tier": "studio",
-            }
+            {"id": "sesame", "label": "Sesame CSM-1B · studio (slower)", "lang": "en", "tier": "studio"}
         )
     da = [
-        {"id": "da_fast", "label": "Danish · fast (Piper)", "lang": "da", "tier": "instant"},
+        {"id": "da_fast", "label": "Danish · instant (~25ms Piper)", "lang": "da", "tier": "instant"},
         {"id": "da_natural", "label": "Danish · natural clone (slower)", "lang": "da", "tier": "studio"},
     ]
     return {"en": en, "da": da, "custom": custom}
@@ -534,6 +533,97 @@ async def text_to_speech(body: TTSRequest):
         raise HTTPException(400, "empty text")
     wav = await asyncio.to_thread(engines.synthesize, text[:1200], body.voice, body.speed, body.language)
     return Response(content=wav, media_type="audio/wav")
+
+
+@api.post("/api/vision")
+async def vision_chat(
+    file: UploadFile = File(...),
+    prompt: str = Form("What do you see? Reply warmly and naturally in 1-3 short sentences."),
+    conversation_id: Optional[str] = Form(None),
+):
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "empty image")
+    t0 = time.perf_counter()
+    try:
+        reply = await asyncio.to_thread(engines.analyze_image, data, prompt)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"vision failed: {e}") from e
+    latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+    if conversation_id:
+        conv = db.one("SELECT id, title FROM conversations WHERE id=?", (conversation_id,))
+        if conv:
+            db.x(
+                "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
+                (conversation_id, "user", f"[Photo] {prompt}", time.time()),
+            )
+            db.x(
+                "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
+                (conversation_id, "assistant", reply, time.time()),
+            )
+            db.x("UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), conversation_id))
+    return {"text": reply, "latency_ms": latency_ms}
+
+
+@api.post("/api/benchmark")
+async def run_benchmark(voice: str = "pocket_alba"):
+    """One-tap live pipeline latency self-test (STT + LLM TTFT + TTS first chunk)."""
+    sample_wav = BASE.parent / "models/cohere-transcribe-2.0/tests/audio/en_us-1671__row_000110.wav"
+
+    def _bench():
+        t0 = time.perf_counter()
+        if sample_wav.exists():
+            stt_text = engines.transcribe(sample_wav.read_bytes(), sample_wav.name, language="en")
+        else:
+            stt_text = "Hey Mia, how's your evening going?"
+        t1 = time.perf_counter()
+
+        model_key = engines.default_model_key()
+        first_tok = None
+        parts = []
+        for delta in engines.stream_local(
+            model_key,
+            "__bench__",
+            [
+                {"role": "system", "content": "Reply warmly in one short sentence."},
+                {"role": "user", "content": stt_text[:120]},
+            ],
+            max_tokens=24,
+            temperature=0.5,
+        ):
+            if first_tok is None:
+                first_tok = time.perf_counter()
+            parts.append(delta)
+            if len("".join(parts)) >= 28 and any(p in delta for p in ".!?,"):
+                break
+        engines.evict_conversation("__bench__")
+        t2 = time.perf_counter()
+
+        spoken = "".join(parts).strip() or "Hey there!"
+        tts_first = None
+        for pcm, _sr in engines.stream_tts_pcm(spoken, voice=voice, speed=1.0, language="en"):
+            if pcm:
+                tts_first = time.perf_counter()
+                break
+        t3 = tts_first or time.perf_counter()
+
+        stt_ms = (t1 - t0) * 1000
+        llm_ttft_ms = ((first_tok or t2) - t1) * 1000
+        clause_ms = (t2 - (first_tok or t2)) * 1000
+        tts_ms = (t3 - t2) * 1000
+        e2e_ms = (t3 - t0) * 1000
+        return {
+            "model": model_key,
+            "voice": voice,
+            "stt_ms": round(stt_ms, 1),
+            "llm_ttft_ms": round(llm_ttft_ms, 1),
+            "clause_ms": round(clause_ms, 1),
+            "tts_ms": round(tts_ms, 1),
+            "e2e_ms": round(e2e_ms, 1),
+            "sample_reply": spoken,
+        }
+
+    return await asyncio.to_thread(_bench)
 
 
 @api.get("/api/providers")

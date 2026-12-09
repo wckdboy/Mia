@@ -23,13 +23,13 @@ const SLASH_COMMANDS = [
 
 const FALLBACK_VOICES = {
   en: [
-    { id: "mia_soft", label: "Mia Soft · warm & intimate (~60ms)" },
-    { id: "sesame_turbo", label: "Sesame Turbo · natural human (~145ms)" },
+    { id: "pocket_alba", label: "Alba · Kyutai neural (~25ms)" },
+    { id: "sesame_turbo", label: "Sesame Maya · human breaths (~135ms)" },
+    { id: "mia_soft", label: "Mia Soft · Kokoro blend (~60ms)" },
     { id: "mia_warm", label: "Mia Warm · friendly (~60ms)" },
-    { id: "mia_bright", label: "Mia Bright · lively (~60ms)" },
   ],
   da: [
-    { id: "da_fast", label: "Danish · fast (Piper)" },
+    { id: "da_fast", label: "Danish · instant (~25ms Piper)" },
     { id: "da_natural", label: "Danish · natural clone (slower)" },
   ],
 };
@@ -71,11 +71,12 @@ const state = {
 
 function loadSettings() {
   const defaults = {
-    voice: "mia_soft",
+    voice: "pocket_alba",
     speed: 1,
     speak: true,
     autoSend: true,
     proactive: true,
+    studioEq: true,
     language: "auto",
     tone: "warm",
     ambience: "off",
@@ -84,7 +85,7 @@ function loadSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem("medvoice.settings") || "{}");
     const merged = Object.assign(defaults, saved);
-    if (merged.voice === "af_heart") merged.voice = "mia_soft";
+    if (merged.voice === "af_heart") merged.voice = "pocket_alba";
     return merged;
   } catch {
     return defaults;
@@ -135,7 +136,8 @@ async function checkHealth() {
     $("#statusDot").className = "dot " + (ready ? "ok" : "bad");
     const extras = [];
     if (h.models?.asr_fast) extras.push("52ms ASR");
-    if (h.models?.sesame_turbo) extras.push("Sesame");
+    if (h.models?.pocket_tts) extras.push("25ms TTS");
+    else if (h.models?.sesame_turbo) extras.push("Sesame");
     $("#statusText").textContent = ready
       ? `ready · ${h.active_memory_gb} GB${extras.length ? " · " + extras.join(" · ") : ""}`
       : "loading models…";
@@ -869,6 +871,16 @@ const live = {
   greeted: false,
   lastStats: null,
   latencyExpanded: false,
+  softPauseSent: false,
+  holdExtended: false,
+  camStream: null,
+  camFacing: "environment",
+  particles: Array.from({ length: 24 }, (_, i) => ({
+    angle: (i / 24) * Math.PI * 2,
+    dist: 1.15 + (i % 5) * 0.16,
+    speed: 0.004 + (i % 4) * 0.0025,
+    size: 1.1 + (i % 3) * 0.65,
+  })),
 };
 
 function playLiveCue(kind) {
@@ -978,6 +990,13 @@ function scheduleLivePCM(turnId, arrayBuf) {
   for (let i = 0; i < pcm16.length; i++) float32[i] = pcm16[i] / 32768.0;
 
   const sr = live.sampleRateOut || 24000;
+  // 5ms raised-cosine micro-fade at chunk edges for velvety zero-click streaming playback
+  const fade = Math.min(Math.floor(sr * 0.005), Math.floor(float32.length / 4));
+  for (let i = 0; i < fade; i++) {
+    const g = 0.5 * (1 - Math.cos((Math.PI * i) / fade));
+    float32[i] *= g;
+    float32[float32.length - 1 - i] *= g;
+  }
   const buf = live.ctx.createBuffer(1, float32.length, sr);
   buf.getChannelData(0).set(float32);
 
@@ -1107,10 +1126,39 @@ async function startLiveCall() {
   outAnalyser.smoothingTimeConstant = 0.72;
   const outGain = ctx.createGain();
   outGain.gain.value = 1.0;
-  outAnalyser.connect(outGain);
+
+  if (state.settings.studioEq) {
+    // Subtle studio condenser warmth (+2.2dB @ 180Hz) + airy presence (+1.5dB @ 7.5kHz) + vocal leveler
+    const low = ctx.createBiquadFilter();
+    low.type = "lowshelf";
+    low.frequency.value = 180;
+    low.gain.value = 2.2;
+    const air = ctx.createBiquadFilter();
+    air.type = "highshelf";
+    air.frequency.value = 7500;
+    air.gain.value = 1.5;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -18;
+    comp.knee.value = 18;
+    comp.ratio.value = 2.4;
+    comp.attack.value = 0.006;
+    comp.release.value = 0.12;
+    outAnalyser.connect(low);
+    low.connect(air);
+    air.connect(comp);
+    comp.connect(outGain);
+  } else {
+    outAnalyser.connect(outGain);
+  }
   outGain.connect(ctx.destination);
   live.outAnalyser = outAnalyser;
   live.outGain = outGain;
+
+  if ("mediaSession" in navigator) {
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: "Mia · Live Companion", artist: "Local MLX Voice" });
+    } catch {}
+  }
 
   const micSrc = ctx.createMediaStreamSource(stream);
   const inAnalyser = ctx.createAnalyser();
@@ -1163,6 +1211,8 @@ async function startLiveCall() {
           }
           live.speakingIn = true;
           live.silenceSince = 0;
+          live.softPauseSent = false;
+          live.holdExtended = false;
           live.curUserText = "";
           $("#liveUserCap").textContent = "Listening…";
           $("#liveToolPill").hidden = true;
@@ -1182,11 +1232,21 @@ async function startLiveCall() {
       }
       if (rms > keepThresh) {
         live.silenceSince = 0;
+        live.softPauseSent = false;
+        live.holdExtended = false;
       } else {
         if (!live.silenceSince) live.silenceSince = now;
-        else if (now - live.silenceSince > 560) {
+        const quietMs = now - live.silenceSince;
+        if (!live.softPauseSent && quietMs > 310) {
+          live.softPauseSent = true;
+          liveSendJson({ type: "soft_pause" });
+        }
+        const hardLimit = live.holdExtended ? 1150 : 620;
+        if (quietMs > hardLimit) {
           live.speakingIn = false;
           live.silenceSince = 0;
+          live.softPauseSent = false;
+          live.holdExtended = false;
           setLiveStatus("thinking", "Thinking…");
           liveSendJson({ type: "speech_end" });
         }
@@ -1238,7 +1298,19 @@ async function startLiveCall() {
       if (msg.type === "partial") {
         live.curUserText = msg.text;
         $("#liveUserCap").textContent = msg.text;
+      } else if (msg.type === "hold_turn") {
+        live.holdExtended = true;
+        if (msg.text) {
+          live.curUserText = msg.text + " …";
+          $("#liveUserCap").textContent = live.curUserText;
+        }
       } else if (msg.type === "transcript") {
+        if (msg.smart_turn) {
+          live.speakingIn = false;
+          live.silenceSince = 0;
+          live.softPauseSent = false;
+          live.holdExtended = false;
+        }
         if (msg.language) state.turnLang = msg.language;
         if (msg.text) {
           live.curUserText = msg.text;
@@ -1317,10 +1389,102 @@ async function startLiveCall() {
   drawLiveOrb();
 }
 
+function stopLiveCamera() {
+  if (live.camStream) {
+    live.camStream.getTracks().forEach((t) => t.stop());
+    live.camStream = null;
+  }
+  const pip = $("#liveCamPip");
+  if (pip) pip.hidden = true;
+  $("#liveCamBtn")?.classList.remove("muted");
+}
+
+async function toggleLiveCamera() {
+  if (live.camStream) { stopLiveCamera(); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    toast("Camera unavailable here");
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: live.camFacing, width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false,
+    });
+    live.camStream = stream;
+    const vid = $("#liveCamVideo");
+    vid.srcObject = stream;
+    await vid.play().catch(() => {});
+    $("#liveCamPip").hidden = false;
+    $("#liveCamBtn").classList.add("muted");
+  } catch {
+    toast("Camera permission denied");
+  }
+}
+
+async function flipLiveCamera() {
+  live.camFacing = live.camFacing === "environment" ? "user" : "environment";
+  if (live.camStream) {
+    stopLiveCamera();
+    await toggleLiveCamera();
+  }
+}
+
+function snapLiveCamera() {
+  const vid = $("#liveCamVideo");
+  if (!live.active || !live.camStream || !vid.videoWidth) return;
+  const c = document.createElement("canvas");
+  const scale = Math.min(1, 640 / Math.max(vid.videoWidth, vid.videoHeight));
+  c.width = Math.round(vid.videoWidth * scale);
+  c.height = Math.round(vid.videoHeight * scale);
+  c.getContext("2d").drawImage(vid, 0, 0, c.width, c.height);
+  const dataUrl = c.toDataURL("image/jpeg", 0.82);
+  clearProactiveTimer();
+  if (live.miaSpeaking || live.mode === "thinking") {
+    stopLiveAudio();
+    live.currentTurnId += 1;
+  }
+  $("#liveUserCap").textContent = "Showing camera to Mia…";
+  setLiveStatus("thinking", "Looking…");
+  liveSendJson({
+    type: "vision",
+    image: dataUrl,
+    prompt: "Look at what I'm showing you on our live call and react warmly and naturally in 1-2 short spoken sentences.",
+  });
+}
+
+async function handleChatPhoto(file) {
+  if (!file || !state.conv || state.streaming) return;
+  const prompt = $("#input").value.trim() || "What do you see in this photo? Reply naturally in 1-3 short sentences.";
+  $("#input").value = "";
+  autoGrow();
+  updateSend();
+  audioUnlock();
+  addMessage("user", `[Photo] ${prompt}`);
+  const bubble = addMessage("assistant", "");
+  const textEl = bubble.querySelector(".text");
+  textEl.innerHTML = `<span class="typing"><i></i><i></i><i></i></span>`;
+  const fd = new FormData();
+  fd.append("file", file, file.name || "photo.jpg");
+  fd.append("prompt", prompt);
+  fd.append("conversation_id", state.conv.id);
+  try {
+    const res = await fetch("/api/vision", { method: "POST", body: fd });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.detail || "Vision failed");
+    textEl.innerHTML = renderMarkdown(j.text || "");
+    wireCodeCopies(textEl);
+    addMeta(bubble, j.text || "", { ttft: (j.latency_ms || 0) / 1000, total: (j.latency_ms || 0) / 1000 }, false);
+    if (state.settings.speak && j.text) enqueueTTS(j.text, bubble);
+  } catch (e) {
+    textEl.textContent = `[vision error: ${e.message}]`;
+  }
+}
+
 function stopLiveCall() {
   if (!live.active) return;
   playLiveCue("end");
   live.active = false;
+  stopLiveCamera();
   clearTimeout(live.reconnectTimer);
   clearProactiveTimer();
   cancelAnimationFrame(live.orbRaf);
@@ -1383,6 +1547,19 @@ function drawLiveOrb() {
   ctx.beginPath();
   ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
   ctx.fill();
+
+  // Subtle monochrome orbital dust particles (alive in idle, tightening on thinking, blooming on voice)
+  const pSpeedMul = live.mode === "thinking" ? 2.8 : (1 + energy * 2.2);
+  for (const p of live.particles) {
+    p.angle += p.speed * pSpeedMul;
+    const pr = baseR * p.dist + breath * 0.8 + energy * 22 * dpr;
+    const px = cx + Math.cos(p.angle) * pr;
+    const py = cy + Math.sin(p.angle) * pr;
+    ctx.fillStyle = `rgba(255, 255, 255, ${0.14 + energy * 0.45})`;
+    ctx.beginPath();
+    ctx.arc(px, py, p.size * dpr, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   // Concentric harmonic monochrome rings
   for (let ring = 0; ring < 3; ring++) {
@@ -1798,6 +1975,7 @@ function openSettings() {
   $("#speakCheck").checked = state.settings.speak;
   $("#autoSendCheck").checked = state.settings.autoSend;
   $("#proactiveCheck").checked = state.settings.proactive;
+  $("#studioEqCheck").checked = state.settings.studioEq !== false;
   $("#langSelect").value = state.settings.language;
   $("#toneSelect").value = state.settings.tone;
   renderVoiceOptions();
@@ -2131,6 +2309,32 @@ function bindUI() {
       saveSettings();
       toast(`Persona: ${b.textContent}`);
     });
+  });
+
+  $("#liveCamBtn").addEventListener("click", toggleLiveCamera);
+  $("#liveSnapBtn").addEventListener("click", snapLiveCamera);
+  $("#liveCamFlip").addEventListener("click", flipLiveCamera);
+  $("#chatPhotoInput").addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (f) handleChatPhoto(f);
+  });
+  $("#studioEqCheck").addEventListener("change", (e) => {
+    state.settings.studioEq = e.target.checked;
+    saveSettings();
+  });
+  $("#runBenchBtn").addEventListener("click", async () => {
+    const btn = $("#runBenchBtn");
+    const out = $("#benchResult");
+    btn.disabled = true;
+    out.textContent = "measuring STT + LLM + TTS…";
+    try {
+      const r = await api(`/api/benchmark?voice=${encodeURIComponent(state.settings.voice)}`, { method: "POST" });
+      out.textContent = `E2E ${r.e2e_ms}ms (STT ${r.stt_ms} · LLM ${r.llm_ttft_ms} · TTS ${r.tts_ms})`;
+    } catch (e) {
+      out.textContent = "benchmark failed: " + e.message;
+    }
+    btn.disabled = false;
   });
 
   $("#cloneRecBtn").addEventListener("click", toggleCloneRecord);

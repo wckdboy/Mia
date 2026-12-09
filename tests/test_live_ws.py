@@ -117,9 +117,9 @@ async def main():
         print("  ok   patch conversation (title + pinned) preserves model")
 
         async with websockets.connect(f"{WS_BASE}/ws/live", max_size=8_000_000) as ws:
-            # Configure for mia_soft (fast Kokoro blend)
+            # Configure for pocket_alba (Kyutai 25ms Mimi neural streaming!)
             await ws.send(json.dumps({
-                "type": "config", "conversation_id": cid, "voice": "mia_soft",
+                "type": "config", "conversation_id": cid, "voice": "pocket_alba",
                 "language": "en", "tone": "warm", "model": active_model,
             }))
             ack = json.loads(await ws.recv())
@@ -143,19 +143,41 @@ async def main():
                         greet_text = ev.get("text", "")
                         break
             assert greet_audio > 1000 and greet_text
-            print(f"  ok   proactive greeting: first audio in {(greet_first-t0)*1000:.0f}ms -> {greet_text[:70]!r}")
+            print(f"  ok   proactive greeting (pocket_alba): first audio in {(greet_first-t0)*1000:.0f}ms -> {greet_text[:70]!r}")
 
-            # 4. Run 3 E2E turns with mia_soft (Kokoro)
-            fast_e2e = []
+            # 4. Run 3 E2E turns with pocket_alba (Kyutai 25ms Mimi neural!)
+            pocket_e2e = []
             for i in range(3):
                 res = await run_voice_turn(ws, pcm)
-                fast_e2e.append(res["client_e2e_ms"])
+                pocket_e2e.append(res["client_e2e_ms"])
                 print(
-                    f"  ok   mia_soft run {i+1}: E2E={res['client_e2e_ms']:.0f}ms "
+                    f"  ok   pocket_alba run {i+1}: E2E={res['client_e2e_ms']:.0f}ms "
                     f"(stt={res['stt_ms']:.0f}ms llm={res['llm_ttft_ms']:.0f}ms tts={res['tts_ms']:.0f}ms, "
                     f"audio={res['audio_sec']}s) -> {res['reply']!r}"
                 )
-            print(f"  >>>  mia_soft MEDIAN E2E: {statistics.median(fast_e2e):.0f} ms")
+            print(f"  >>>  pocket_alba MEDIAN E2E: {statistics.median(pocket_e2e):.0f} ms")
+
+            # 4b. Test Smart Semantic End-of-Turn (soft_pause commits complete utterance immediately!)
+            await ws.send(json.dumps({"type": "speech_start"}))
+            for i in range(0, len(pcm), 3200):
+                await ws.send(pcm[i : i + 3200])
+            t_soft = time.perf_counter()
+            await ws.send(json.dumps({"type": "soft_pause"}))
+            soft_first = None
+            soft_smart = False
+            while True:
+                m = await asyncio.wait_for(ws.recv(), timeout=30.0)
+                if isinstance(m, bytes):
+                    if soft_first is None:
+                        soft_first = time.perf_counter()
+                else:
+                    ev = json.loads(m)
+                    if ev.get("type") == "transcript" and ev.get("smart_turn"):
+                        soft_smart = True
+                    elif ev.get("type") == "turn_done":
+                        break
+            assert soft_smart and soft_first is not None
+            print(f"  ok   smart semantic turn (soft_pause): E2E={(soft_first-t_soft)*1000:.0f}ms")
 
             # 5. Switch voice live to sesame_turbo (Chatterbox-Turbo 4-bit Sesame clone!)
             await ws.send(json.dumps({"type": "config", "voice": "sesame_turbo"}))

@@ -11,6 +11,7 @@ from text_utils import (  # noqa: E402
     ToolInterceptor,
     clean_for_speech,
     detect_language,
+    is_utterance_complete,
     normalize_messages,
 )
 from tools import BACKCHANNEL_PHRASES, _is_safe_url, should_extract_memory, time_of_day_context, tool_calculate  # noqa: E402
@@ -151,6 +152,15 @@ check("memory heuristic: personal DA", should_extract_memory("Jeg bor i Aarhus o
 check("memory heuristic: generic question", should_extract_memory("What is the capital of France?"), False)
 check("time_of_day: non-empty", "Current local time:" in time_of_day_context(), True)
 check("backchannel: weather filler", bool(BACKCHANNEL_PHRASES.get("weather")), True)
+
+# Smart Semantic End-of-Turn detection
+check("smart_turn: complete EN", is_utterance_complete("How is the weather in Copenhagen?"), True)
+check("smart_turn: single yes", is_utterance_complete("Yes"), True)
+check("smart_turn: single hej", is_utterance_complete("Hej"), True)
+check("smart_turn: incomplete filler EN", is_utterance_complete("So I was thinking um"), False)
+check("smart_turn: incomplete conjunction EN", is_utterance_complete("I went to the store and"), False)
+check("smart_turn: incomplete conjunction DA", is_utterance_complete("Jeg tænkte på at vi skulle men"), False)
+check("smart_turn: trailing ellipsis", is_utterance_complete("Wait let me see..."), False)
 
 print(f"\npassed: {passed}  failed: {failed}")
 sys.exit(1 if failed else 0)

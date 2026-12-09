@@ -6,6 +6,7 @@ audio frames back to the browser's Web Audio scheduler with instant turn_id barg
 """
 
 import asyncio
+import base64
 import json
 import queue as std_queue
 import struct
@@ -22,6 +23,7 @@ from text_utils import (
     ToolInterceptor,
     clean_for_speech,
     detect_language,
+    is_utterance_complete,
 )
 from tools import (
     BACKCHANNEL_PHRASES,
@@ -61,7 +63,7 @@ async def handle_live_socket(
 
     cfg: dict[str, Any] = {
         "conversation_id": None,
-        "voice": "mia_soft",
+        "voice": "pocket_alba",
         "language": "auto",
         "tone": "warm",
         "speed": 1.0,
@@ -173,7 +175,11 @@ async def handle_live_socket(
         use_tools = bool(cfg.get("tools", True))
 
         sys_text = system_prompts.get(tone, system_prompts["warm"])
-        sys_text += " In live voice calls, reply in 1-2 brief, natural spoken sentences. Never write stage directions, asterisks, or parenthetical notes."
+        sys_text += (
+            " In live voice calls, speak like a real human friend in 1-2 short natural sentences. "
+            "Use everyday contractions, avoid em-dashes and robotic phrasing, match the user's language exactly "
+            "(pure Danish if they speak Danish, pure English if they speak English), and never write stage directions, asterisks, or brackets."
+        )
         sys_text += time_of_day_context()
         sys_text += memory_context(db)
         if use_tools:
@@ -244,7 +250,7 @@ async def handle_live_socket(
 
         def llm_worker():
             rf = ReasoningFilter()
-            splitter = ClauseSplitter(first_clause_min=26, max_chunk=185)
+            splitter = ClauseSplitter(first_clause_min=16, max_chunk=175)
             pending = messages
             chunks: list[str] = stats["chunks"]
 
@@ -479,7 +485,37 @@ async def handle_live_socket(
                 if partial_task and not partial_task.done():
                     partial_task.cancel()
                 partial_task = asyncio.create_task(partial_loop())
+            elif kind == "soft_pause":
+                # Smart Semantic End-of-Turn (~320ms pause): commit immediately if complete, else hold!
+                if not speaking_in or len(audio_buf) < 4800:
+                    continue
+                t_end = time.perf_counter()
+                snap = bytes(audio_buf)
+                sr = int(cfg.get("sample_rate") or 16000)
+                lang = str(cfg.get("language") or "auto")
+                text = await asyncio.to_thread(engines.transcribe_pcm16, snap, sr, lang)
+                stt_ms = (time.perf_counter() - t_end) * 1000
+                if text and is_utterance_complete(text):
+                    speaking_in = False
+                    if partial_task and not partial_task.done():
+                        partial_task.cancel()
+                    audio_buf.clear()
+                    det = lang if lang in ("en", "da") else detect_language(text)
+                    await send_json({
+                        "type": "transcript",
+                        "text": text,
+                        "language": det,
+                        "stt_ms": round(stt_ms, 1),
+                        "smart_turn": True,
+                    })
+                    active_turn_task = asyncio.create_task(
+                        run_turn(text, stt_ms=stt_ms, t_turn_start=t_end, detected_lang=det)
+                    )
+                else:
+                    await send_json({"type": "hold_turn", "text": text})
             elif kind == "speech_end":
+                if not speaking_in:
+                    continue
                 speaking_in = False
                 if partial_task and not partial_task.done():
                     partial_task.cancel()
@@ -499,6 +535,73 @@ async def handle_live_socket(
                     active_turn_task = asyncio.create_task(
                         run_turn(text, stt_ms=stt_ms, t_turn_start=t_end, detected_lang=det)
                     )
+            elif kind == "vision":
+                # Live camera snap -> local MedGemma 4B vision -> spoken response!
+                b64 = str(ev.get("image") or "")
+                prompt = str(ev.get("prompt") or "Look at this photo I'm showing you on our call and react naturally in 1-2 short spoken sentences.")
+                if "," in b64:
+                    b64 = b64.split(",", 1)[1]
+                try:
+                    img_bytes = base64.b64decode(b64)
+                except Exception:  # noqa: BLE001
+                    await send_json({"type": "error", "message": "Invalid image data"})
+                    continue
+
+                async def _run_vision():
+                    nonlocal turn_id, active_cancel
+                    cancel_active_turn(notify=False)
+                    turn_id += 1
+                    my_turn = turn_id
+                    cancel_ev = threading.Event()
+                    active_cancel = cancel_ev
+                    await send_json({"type": "turn_start", "turn_id": my_turn})
+                    await send_json({"type": "status", "label": "Looking at your camera"})
+                    t_v0 = time.perf_counter()
+                    try:
+                        desc = await asyncio.to_thread(engines.analyze_image, img_bytes, prompt)
+                    except Exception as e:  # noqa: BLE001
+                        await send_json({"type": "error", "message": f"Vision failed: {e}"})
+                        return
+                    if cancel_ev.is_set() or not desc:
+                        return
+                    v_ms = (time.perf_counter() - t_v0) * 1000
+                    conv_id = cfg.get("conversation_id")
+                    if conv_id:
+                        db.x(
+                            "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
+                            (conv_id, "user", f"[Shared a camera view] {prompt}", time.time()),
+                        )
+                        db.x(
+                            "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
+                            (conv_id, "assistant", desc, time.time()),
+                        )
+                    await send_json({"type": "delta", "turn_id": my_turn, "text": desc})
+                    voice = str(cfg.get("voice") or "pocket_alba")
+                    speed = float(cfg.get("speed") or 1.0)
+                    spoken = clean_for_speech(desc, keep_paralinguistic=(voice == "sesame_turbo"))
+                    sent_meta = False
+                    for pcm_chunk, sr_out in await asyncio.to_thread(
+                        lambda: list(engines.stream_tts_pcm(spoken, voice=voice, speed=speed, language=detect_language(spoken), cancel_event=cancel_ev))
+                    ):
+                        if cancel_ev.is_set():
+                            break
+                        if not sent_meta:
+                            sent_meta = True
+                            await send_json({"type": "audio_meta", "turn_id": my_turn, "sample_rate": sr_out, "channels": 1})
+                        await send_audio(my_turn, pcm_chunk)
+                    if not cancel_ev.is_set():
+                        await send_json({
+                            "type": "turn_done",
+                            "turn_id": my_turn,
+                            "text": desc,
+                            "stt_ms": 0,
+                            "llm_ttft_ms": round(v_ms, 1),
+                            "tts_ms": 0,
+                            "e2e_ms": round(v_ms, 1),
+                            "total_ms": round(v_ms, 1),
+                        })
+
+                active_turn_task = asyncio.create_task(_run_vision())
             elif kind == "text":
                 text = str(ev.get("text") or "").strip()
                 if text:

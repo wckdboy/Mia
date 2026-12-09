@@ -34,10 +34,13 @@ MEDGEMMA_4B_PATH = MODELS / "medgemma-1.5-4b-it-4bit"
 ASR_PATH = MODELS / "cohere-transcribe-2.0"
 PARAKEET_PATH = MODELS / "parakeet-tdt-0.6b-v3"
 TTS_PATH = MODELS / "Kokoro-82M-bf16"
+POCKET_TTS_PATH = MODELS / "pocket-tts"
 CHATTERBOX_TURBO_PATH = MODELS / "chatterbox-turbo-4bit"
 MARVIS_PATH = MODELS / "marvis-tts-250m-8bit"
 CSM_PATH = MODELS / "csm-1b"
 SESAME_PROMPT_WAV = CSM_PATH / "prompts/conversational_a.wav"
+SESAME_MILES_WAV = CSM_PATH / "prompts/conversational_b.wav"
+PIPER_DA_ONNX = MODELS / "piper-da/da/da_DK/talesyntese/medium/da_DK-talesyntese-medium.onnx"
 
 LOCAL_MODELS = {
     "qwen3-4b-instruct-4bit": {
@@ -72,7 +75,14 @@ KOKORO_VOICE_MAP = {
     "mia_velvet": "af_nicole,af_sarah",
 }
 
-SESAME_VOICES = {"sesame_turbo", "sesame_marvis", "sesame"}
+POCKET_VOICE_MAP = {
+    "pocket_alba": "alba",
+    "pocket_cosette": "cosette",
+    "pocket_fantine": "fantine",
+    "pocket_marius": "marius",
+}
+
+SESAME_VOICES = {"sesame_turbo", "sesame_miles", "sesame_marvis", "sesame"}
 
 
 def log(*a):
@@ -233,13 +243,16 @@ class Engines:
         self.asr = None          # Cohere Transcribe 2.0 (precision fallback)
         self.asr_fast = None     # Parakeet TDT 0.6B v3 (52ms multilingual EN+DA)
         self.tts = None          # Kokoro 82M (~60ms)
-        self.tts_turbo = None    # Chatterbox-Turbo 4-bit (144ms Sesame & custom clone streaming)
+        self.tts_pocket = None   # Kyutai Pocket-TTS (25ms Mimi neural streaming!)
+        self.tts_turbo = None    # Chatterbox-Turbo 4-bit (133ms Sesame & custom clone streaming)
         self.tts_turbo_active_ref: Optional[str] = None
         self.tts_turbo_conds: dict[str, object] = {}
         self.tts_marvis = None   # Marvis 250M 8-bit (447ms Sesame CSM streaming)
         self.tts_da = None       # Chatterbox multilingual v3 (Danish)
+        self.piper_da = None     # In-process Piper Danish (25ms!)
         self.csm = None          # Sesame CSM-1B (optional)
         self.csm_ref_text: Optional[str] = None
+        self.vlm = None          # Lazy-loaded mlx-vlm (MedGemma 1.5 4B vision)
 
         self.lm_lock = threading.Lock()
         self.audio_lock = threading.Lock()
@@ -379,13 +392,32 @@ class Engines:
         self.tts = load_tts(str(TTS_PATH))
         log(f"  Kokoro TTS ready in {time.time() - t:.1f}s")
 
+        if POCKET_TTS_PATH.exists():
+            try:
+                t = time.time()
+                log("loading Kyutai Pocket-TTS (25ms Mimi neural streaming, MLX)...")
+                self.tts_pocket = load_tts(str(POCKET_TTS_PATH))
+                log(f"  Pocket-TTS ready in {time.time() - t:.1f}s")
+            except Exception as e:  # noqa: BLE001
+                log("  Pocket-TTS load failed:", e)
+
+        if PIPER_DA_ONNX.exists():
+            try:
+                from piper import PiperVoice
+
+                t = time.time()
+                self.piper_da = PiperVoice.load(str(PIPER_DA_ONNX))
+                log(f"  In-process Danish Piper ready in {(time.time() - t)*1000:.0f}ms")
+            except Exception as e:  # noqa: BLE001
+                log("  In-process Piper load failed:", e)
+
         if CHATTERBOX_TURBO_PATH.exists():
             try:
                 self._ensure_turbo()
             except Exception as e:  # noqa: BLE001
                 log("  Sesame Turbo preload failed:", e)
 
-        # Warm up fast path (Parakeet + Kokoro + Sesame Turbo + LLM)
+        # Warm up fast path (Parakeet + Pocket-TTS + Kokoro + Sesame Turbo + LLM)
         try:
             if self.asr_fast is not None:
                 with self.audio_lock:
@@ -396,11 +428,15 @@ class Engines:
 
         try:
             self.synthesize("Ready.", voice="mia_soft")
+            if self.tts_pocket is not None:
+                with self.audio_lock:
+                    for _ in self.tts_pocket.generate("Hi.", voice="alba", stream=True, streaming_interval=0.35):
+                        break
             if self.tts_turbo is not None:
                 with self.audio_lock:
-                    for _ in self.tts_turbo.generate("Hi.", stream=True, streaming_interval=0.5):
+                    for _ in self.tts_turbo.generate("Hi.", stream=True, streaming_interval=0.25):
                         break
-            log("  TTS warm")
+            log("  TTS warm (Pocket 25ms + Kokoro 60ms + Sesame Turbo 135ms)")
         except Exception as e:  # noqa: BLE001
             log("  TTS warmup failed:", e)
 
@@ -680,9 +716,10 @@ class Engines:
             except Exception:  # noqa: BLE001
                 pass
 
-        # 1. Danish route
+        # 1. Danish route (fast in-process 25ms Piper by default during live streaming!)
         if language == "da" or voice.startswith("da_"):
-            wav = self._synthesize_da(text, speed, voice)
+            da_voice = "da_natural" if voice == "da_natural" else "da_fast"
+            wav = self._synthesize_da(text, speed, da_voice)
             try:
                 with wave.open(io.BytesIO(wav), "rb") as w:
                     yield w.readframes(w.getnframes()), w.getframerate()
@@ -690,11 +727,29 @@ class Engines:
                 pass
             return
 
-        # 2. Custom cloned voice OR Sesame Turbo (Chatterbox-Turbo 4-bit streaming: ~144ms first audio!)
-        if voice == "sesame_turbo" or voice.startswith("custom:"):
+        # 2. Kyutai Pocket-TTS (25ms Mimi neural streaming, 16x real-time!)
+        if voice in POCKET_VOICE_MAP and self.tts_pocket is not None:
+            p_voice = POCKET_VOICE_MAP[voice]
+            with self.audio_lock:
+                for r in self.tts_pocket.generate(
+                    text, voice=p_voice, stream=True, streaming_interval=0.35
+                ):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
+                    pcm = _float_to_pcm16(np.array(r.audio))
+                    sr = int(getattr(r, "sample_rate", 24000) or 24000)
+                    if pcm:
+                        yield pcm, sr
+            return
+
+        # 3. Custom cloned voice OR Sesame Turbo Maya/Miles (Chatterbox-Turbo 4-bit streaming: ~133ms first audio!)
+        if voice in ("sesame_turbo", "sesame_miles") or voice.startswith("custom:"):
             ref_key = "sesame"
             ref_path = SESAME_PROMPT_WAV
-            if voice.startswith("custom:"):
+            if voice == "sesame_miles" and SESAME_MILES_WAV.exists():
+                ref_key = "sesame_miles"
+                ref_path = SESAME_MILES_WAV
+            elif voice.startswith("custom:"):
                 vid = voice.split(":", 1)[1]
                 cand = CUSTOM_VOICES_DIR / f"{vid}.wav"
                 if cand.exists():
@@ -703,7 +758,7 @@ class Engines:
             with self.audio_lock:
                 model = self._ensure_turbo(ref_key=ref_key, ref_path=ref_path)
                 if model is not None:
-                    for r in model.generate(text, stream=True, streaming_interval=0.45):
+                    for r in model.generate(text, stream=True, streaming_interval=0.25):
                         if cancel_event is not None and cancel_event.is_set():
                             return
                         pcm = _float_to_pcm16(np.array(r.audio))
@@ -760,8 +815,9 @@ class Engines:
             return hit
 
         if language == "da" or voice.startswith("da_"):
-            wav = self._synthesize_da(text, speed, voice)
-        elif voice in SESAME_VOICES or voice.startswith("custom:"):
+            da_voice = "da_natural" if voice == "da_natural" else "da_fast"
+            wav = self._synthesize_da(text, speed, da_voice)
+        elif voice in POCKET_VOICE_MAP or voice in SESAME_VOICES or voice.startswith("custom:"):
             chunks = []
             sr = 24000
             for pcm, rate in self.stream_tts_pcm(text, voice=voice, speed=speed, language=language):
@@ -848,9 +904,28 @@ class Engines:
                 return _wav_bytes(_tighten_pauses_array(np.array(r.audio), sr), sr)
             except Exception as e:  # noqa: BLE001
                 log("natural Danish voice failed, falling back:", e)
+        # In-process Piper Danish (~25ms, 8.5x faster than subprocess!)
+        if self.piper_da is not None:
+            try:
+                from piper.config import SynthesisConfig
+
+                syn_cfg = SynthesisConfig(length_scale=round(1.0 / max(speed, 0.5), 3))
+                pcm_parts = []
+                sr = 22050
+                with self.audio_lock:
+                    for ch in self.piper_da.synthesize(text, syn_config=syn_cfg):
+                        sr = getattr(ch, "sample_rate", sr) or sr
+                        pcm_parts.append(ch.audio_int16_bytes)
+                raw = b"".join(pcm_parts)
+                if raw:
+                    arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                    return _wav_bytes(_tighten_pauses_array(arr, sr), sr)
+            except Exception as e:  # noqa: BLE001
+                log("in-process piper failed, falling back:", e)
+
         import sys
 
-        piper = MODELS / "piper-da/da/da_DK/talesyntese/medium/da_DK-talesyntese-medium.onnx"
+        piper = PIPER_DA_ONNX
         exe = Path(sys.executable).parent / "piper"
         if piper.exists() and exe.exists():
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
@@ -887,5 +962,38 @@ class Engines:
         finally:
             try:
                 os.unlink(out)
+            except OSError:
+                pass
+
+    # -- Local Vision (MedGemma 1.5 4B via mlx-vlm, lazy-loaded) ------------
+    def analyze_image(self, image_bytes: bytes, prompt: str = "What do you see? Reply briefly and naturally out loud.") -> str:
+        from PIL import Image
+        from mlx_vlm import generate as vlm_generate
+        from mlx_vlm import load as load_vlm
+        from mlx_vlm.prompt_utils import apply_chat_template
+
+        img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        # Resize to max 768px for crisp fast local vision (~1.1s)
+        img.thumbnail((768, 768))
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as f:
+            img.save(f, format="JPEG", quality=86)
+            img_path = f.name
+
+        try:
+            with self.lm_lock:
+                if self.vlm is None:
+                    t = time.time()
+                    log("loading MedGemma 1.5 4B vision encoder (mlx-vlm)...")
+                    self.vlm = load_vlm(str(MEDGEMMA_4B_PATH))
+                    log(f"  vision ready in {time.time() - t:.1f}s")
+                vmodel, vproc = self.vlm
+                q = (prompt or "Describe what you see warmly and naturally in 1-2 short spoken sentences.").strip()
+                formatted = apply_chat_template(vproc, vmodel.config, q, num_images=1)
+                res = vlm_generate(vmodel, vproc, formatted, image=[img_path], max_tokens=110, verbose=False)
+                text = getattr(res, "text", str(res))
+                return (text or "").strip()
+        finally:
+            try:
+                os.unlink(img_path)
             except OSError:
                 pass

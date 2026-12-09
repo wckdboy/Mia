@@ -193,7 +193,7 @@ class ClauseSplitter:
     begin immediately. Subsequent chunks split on full sentence endings for smooth prosody.
     """
 
-    def __init__(self, first_clause_min: int = 26, max_chunk: int = 190):
+    def __init__(self, first_clause_min: int = 16, max_chunk: int = 180):
         self.buf = ""
         self.first_clause_min = first_clause_min
         self.max_chunk = max_chunk
@@ -275,4 +275,51 @@ def normalize_messages(messages: list[dict]) -> list[dict]:
         out.append({"role": "system", "content": "\n\n".join(sys_parts)})
     out.extend(turns)
     return out
+
+
+_INCOMPLETE_ENDINGS = {
+    # English hesitations, conjunctions, prepositions, open clauses
+    "and", "or", "but", "so", "because", "if", "when", "while", "though", "although",
+    "that", "which", "who", "with", "for", "to", "of", "in", "on", "at", "by", "from",
+    "about", "into", "like", "um", "uh", "uhh", "umm", "hmm", "well", "actually",
+    "just", "really", "very", "the", "a", "an", "my", "your", "our", "their", "this",
+    "these", "those", "could", "would", "should", "maybe", "probably",
+    # Danish hesitations, conjunctions, prepositions
+    "og", "eller", "men", "så", "fordi", "hvis", "når", "mens", "at", "som", "der",
+    "med", "for", "til", "af", "i", "på", "om", "fra", "øh", "øhm", "altså", "bare",
+    "den", "det", "en", "et", "min", "mit", "din", "dit", "vores",
+}
+
+_COMPLETE_SINGLES = {
+    "yes", "yeah", "yep", "no", "nope", "hey", "hi", "hello", "okay", "ok", "sure",
+    "thanks", "thank", "stop", "wait", "bye", "goodbye", "cool", "nice", "great",
+    "awesome", "exactly", "right", "totally", "please", "sorry", "what", "why", "how",
+    "hej", "hallo", "ja", "nej", "tak", "okay", "fint", "godt", "fedt", "præcis",
+    "farvel", "vent", "stop", "hvad", "hvorfor", "hvordan",
+}
+
+
+def is_utterance_complete(text: str) -> bool:
+    """Smart Semantic End-of-Turn check for low-latency natural turn-taking.
+
+    Returns True if the user's utterance sounds finished (trigger immediate turn at ~320ms pause),
+    or False if the user appears mid-thought (hold patiently up to ~1150ms).
+    """
+    t = (text or "").strip()
+    if not t:
+        return False
+    # Explicit trailing ellipsis or comma indicates unfinished thought
+    if t.endswith(("...", "…", ",", "—", "-", ":")):
+        return False
+    words = re.findall(r"[a-zA-ZæøåÆØÅ0-9']+", t.lower())
+    if not words:
+        return False
+    last = words[-1]
+    if last in _INCOMPLETE_ENDINGS:
+        return False
+    if len(words) == 1:
+        return last in _COMPLETE_SINGLES or t.endswith(("?", "!"))
+    # Ends cleanly with terminal punctuation or >= 2 words not ending on a dangling connector
+    return True
+
 
