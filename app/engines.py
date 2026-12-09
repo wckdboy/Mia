@@ -1,0 +1,730 @@
+"""Local MLX engines for Mia: LLM (MedGemma), ASR (Parakeet / Cohere), TTS (Kokoro / Sesame Turbo / Marvis / CSM / Danish)."""
+
+import io
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import time
+import wave
+from collections import OrderedDict
+from pathlib import Path
+from typing import Iterator, Optional
+
+os.environ.setdefault("ESPEAK_DATA_PATH", "/opt/homebrew/share/espeak-ng-data")
+
+import httpx
+import mlx.core as mx
+import numpy as np
+
+from text_utils import normalize_messages
+
+BASE = Path(__file__).resolve().parent
+ROOT = BASE.parent
+MODELS = ROOT / "models"
+
+MEDGEMMA_PATH = MODELS / "medgemma-27b-text-it-4bit"
+MEDGEMMA_4B_PATH = MODELS / "medgemma-1.5-4b-it-4bit"
+ASR_PATH = MODELS / "cohere-transcribe-2.0"
+PARAKEET_PATH = MODELS / "parakeet-tdt-0.6b-v3"
+TTS_PATH = MODELS / "Kokoro-82M-bf16"
+CHATTERBOX_TURBO_PATH = MODELS / "chatterbox-turbo-4bit"
+MARVIS_PATH = MODELS / "marvis-tts-250m-8bit"
+CSM_PATH = MODELS / "csm-1b"
+SESAME_PROMPT_WAV = CSM_PATH / "prompts/conversational_a.wav"
+
+LOCAL_MODELS = {
+    "medgemma-1.5-4b-4bit": {"label": "MedGemma 1.5 4B · 4-bit · fast", "path": MEDGEMMA_4B_PATH, "preload": True},
+    "medgemma-27b-4bit": {"label": "MedGemma 27B · 4-bit · deep", "path": MEDGEMMA_PATH, "preload": False},
+}
+DEFAULT_MODEL = "medgemma-1.5-4b-4bit"
+
+# Friendly voice aliases -> Kokoro voice blends (comma-separated blends averaged natively in Kokoro)
+KOKORO_VOICE_MAP = {
+    "mia_soft": "af_heart,af_nicole",
+    "mia_warm": "af_heart",
+    "mia_bright": "af_heart,af_sky",
+    "mia_expressive": "af_heart,af_bella",
+    "mia_velvet": "af_nicole,af_sarah",
+}
+
+SESAME_VOICES = {"sesame_turbo", "sesame_marvis", "sesame"}
+
+
+def log(*a):
+    print(time.strftime("[%H:%M:%S]"), *a, flush=True)
+
+
+def _float_to_pcm16(audio: np.ndarray) -> bytes:
+    arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        return b""
+    return (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
+
+
+def _wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
+    pcm16 = _float_to_pcm16(audio)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(int(sample_rate))
+        w.writeframes(pcm16)
+    return buf.getvalue()
+
+
+def _tighten_pauses_array(
+    audio: np.ndarray,
+    sr: int = 24000,
+    keep_ms: int = 110,
+    min_gap_ms: int = 180,
+    thresh: float = 0.012,
+) -> np.ndarray:
+    """Compress unnaturally long internal silences directly on float32 audio."""
+    audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+    win = max(1, int(sr * 0.01))
+    nwin = len(audio) // win
+    if nwin < 10:
+        return audio
+    rms = np.sqrt((audio[: nwin * win].reshape(nwin, win) ** 2).mean(axis=1))
+    silent = rms < thresh
+    keep = max(1, int(keep_ms / 10))
+    min_gap = max(keep + 1, int(min_gap_ms / 10))
+    parts, idx, i = [], 0, 0
+    while i < nwin:
+        if silent[i]:
+            j = i
+            while j < nwin and silent[j]:
+                j += 1
+            if j - i > min_gap and i > 0 and j < nwin:
+                parts.append(audio[idx : i * win])
+                parts.append(audio[i * win : (i + keep) * win])
+                idx = j * win
+            i = j
+        else:
+            i += 1
+    parts.append(audio[idx:])
+    return np.concatenate(parts) if parts else audio
+
+
+def _tighten_pauses(wav: bytes, keep_ms: int = 110, min_gap_ms: int = 180, thresh: float = 0.012) -> bytes:
+    """Compress unnaturally long silences between words/sentences in WAV bytes."""
+    try:
+        with wave.open(io.BytesIO(wav), "rb") as w:
+            sr, ch, sw = w.getframerate(), w.getnchannels(), w.getsampwidth()
+            pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    except Exception:  # noqa: BLE001
+        return wav
+    if sw != 2 or ch != 1 or len(pcm) == 0:
+        return wav
+    audio = pcm.astype(np.float32) / 32768.0
+    return _wav_bytes(_tighten_pauses_array(audio, sr, keep_ms, min_gap_ms, thresh), sr)
+
+
+def _resample_16k(audio: np.ndarray, sr: int) -> np.ndarray:
+    if sr == 16000 or audio.size == 0:
+        return audio.astype(np.float32, copy=False)
+    n_out = max(1, int(round(audio.size * 16000 / sr)))
+    x_old = np.linspace(0.0, 1.0, audio.size, endpoint=False)
+    x_new = np.linspace(0.0, 1.0, n_out, endpoint=False)
+    return np.interp(x_new, x_old, audio).astype(np.float32)
+
+
+def _decode_to_float16k(audio_bytes: bytes, filename: str = "audio.webm") -> np.ndarray:
+    """Decode WAV in memory (0ms overhead) or pipe compressed formats via ffmpeg (no temp files)."""
+    if len(audio_bytes) >= 44 and audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE":
+        try:
+            with wave.open(io.BytesIO(audio_bytes), "rb") as w:
+                sr = w.getframerate()
+                ch = w.getnchannels()
+                sw = w.getsampwidth()
+                raw = w.readframes(w.getnframes())
+            if sw == 2:
+                arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                if ch > 1:
+                    arr = arr.reshape(-1, ch).mean(axis=1)
+                return _resample_16k(arr, sr)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # Compressed format (webm/opus, m4a/mp4, ogg): pipe via ffmpeg without writing files when possible.
+    # MP4/M4A containers sometimes require seeking, so use a tiny temp file only for mp4/m4a.
+    ext = Path(filename).suffix.lower()
+    if ext in (".m4a", ".mp4", ".mov"):
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as f:
+            f.write(audio_bytes)
+            raw_path = f.name
+        try:
+            p = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", raw_path,
+                 "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", "pipe:1"],
+                capture_output=True,
+                timeout=30,
+            )
+        finally:
+            try:
+                os.unlink(raw_path)
+            except OSError:
+                pass
+    else:
+        p = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+             "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", "pipe:1"],
+            input=audio_bytes,
+            capture_output=True,
+            timeout=30,
+        )
+    if p.returncode != 0 or not p.stdout:
+        raise RuntimeError("could not decode audio: " + p.stderr.decode(errors="replace")[:300])
+    return np.frombuffer(p.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+class Engines:
+    def __init__(self):
+        self.lms: dict[str, tuple] = {}
+        self.lm_suppress_ids: dict[str, list[int]] = {}
+        self.asr = None          # Cohere Transcribe 2.0 (precision fallback)
+        self.asr_fast = None     # Parakeet TDT 0.6B v3 (52ms multilingual EN+DA)
+        self.tts = None          # Kokoro 82M (~60ms)
+        self.tts_turbo = None    # Chatterbox-Turbo 4-bit (144ms Sesame streaming)
+        self.tts_marvis = None   # Marvis 250M 8-bit (447ms Sesame CSM streaming)
+        self.tts_da = None       # Chatterbox multilingual v3 (Danish)
+        self.csm = None          # Sesame CSM-1B (optional)
+        self.csm_ref_text: Optional[str] = None
+
+        self.lm_lock = threading.Lock()
+        self.audio_lock = threading.Lock()
+        self.caches: OrderedDict[str, dict] = OrderedDict()
+        self.tts_cache: OrderedDict[tuple, bytes] = OrderedDict()
+        self.max_cached_conversations = 6
+        self.max_cache_tokens = 8192
+
+    def get_lm(self, key: str):
+        if key not in LOCAL_MODELS:
+            key = DEFAULT_MODEL
+        with self.lm_lock:
+            if key not in self.lms:
+                from mlx_lm import load as load_lm
+
+                t = time.time()
+                log(f"loading {LOCAL_MODELS[key]['label']} (MLX)...")
+                lm, tok = load_lm(str(LOCAL_MODELS[key]["path"]))
+                self.lms[key] = (lm, tok)
+                # Detect Gemma hidden-thought channel token (<unused94>) so 4B never wastes latency thinking
+                suppress = []
+                try:
+                    ids = tok.encode("<unused94>", add_special_tokens=False)
+                    if len(ids) == 1 and tok.decode(ids) == "<unused94>":
+                        suppress.append(ids[0])
+                except Exception:  # noqa: BLE001
+                    pass
+                self.lm_suppress_ids[key] = suppress
+                log(f"  {key} ready in {time.time() - t:.1f}s (suppress={suppress})")
+            return self.lms[key]
+
+    def _ensure_turbo(self):
+        if self.tts_turbo is None and CHATTERBOX_TURBO_PATH.exists():
+            from mlx_audio.tts.utils import load_model as load_tts
+
+            t = time.time()
+            log("loading Chatterbox-Turbo 4-bit (Sesame fast voice)...")
+            m = load_tts(str(CHATTERBOX_TURBO_PATH))
+            if SESAME_PROMPT_WAV.exists():
+                m.prepare_conditionals(str(SESAME_PROMPT_WAV))
+            self.tts_turbo = m
+            log(f"  Sesame Turbo voice ready in {time.time() - t:.1f}s")
+        return self.tts_turbo
+
+    def _ensure_marvis(self):
+        if self.tts_marvis is None and MARVIS_PATH.exists():
+            from mlx_audio.tts.utils import load_model as load_tts
+
+            t = time.time()
+            log("loading Marvis 250M 8-bit (Sesame CSM streaming)...")
+            self.tts_marvis = load_tts(str(MARVIS_PATH))
+            log(f"  Marvis voice ready in {time.time() - t:.1f}s")
+        return self.tts_marvis
+
+    # -- loading ------------------------------------------------------------
+    def load(self):
+        t0 = time.time()
+        # Only preload fast models so startup is quick and memory stays lean (~4 GB vs 22 GB).
+        for key, spec in LOCAL_MODELS.items():
+            if spec["path"].exists() and spec.get("preload", False):
+                self.get_lm(key)
+
+        from mlx_audio.stt import load as load_stt
+
+        if PARAKEET_PATH.exists():
+            t = time.time()
+            log("loading Parakeet TDT v3 (52ms EN/DA/multilingual ASR, MLX)...")
+            self.asr_fast = load_stt(str(PARAKEET_PATH))
+            log(f"  Parakeet ASR ready in {time.time() - t:.1f}s")
+
+        if ASR_PATH.exists():
+            t = time.time()
+            log("loading Cohere Transcribe 2 (precision ASR, MLX)...")
+            self.asr = load_stt(str(ASR_PATH))
+            log(f"  Cohere ASR ready in {time.time() - t:.1f}s")
+
+        from mlx_audio.tts.utils import load_model as load_tts
+
+        t = time.time()
+        log("loading Kokoro 82M (MLX)...")
+        self.tts = load_tts(str(TTS_PATH))
+        log(f"  Kokoro TTS ready in {time.time() - t:.1f}s")
+
+        if CHATTERBOX_TURBO_PATH.exists():
+            try:
+                self._ensure_turbo()
+            except Exception as e:  # noqa: BLE001
+                log("  Sesame Turbo preload failed:", e)
+
+        # Warm up fast path (LLM + Parakeet + Kokoro + Sesame Turbo) so turn #1 has zero Metal compile jitter
+        try:
+            if self.asr_fast is not None:
+                with self.audio_lock:
+                    self.asr_fast.generate(mx.zeros((4800,), dtype=mx.float32))
+                log("  Parakeet ASR warm")
+        except Exception as e:  # noqa: BLE001
+            log("  Parakeet warmup failed:", e)
+
+        try:
+            self.synthesize("Ready.", voice="mia_soft")
+            if self.tts_turbo is not None:
+                with self.audio_lock:
+                    for _ in self.tts_turbo.generate("Hi.", stream=True, streaming_interval=0.5):
+                        break
+            log("  TTS warm")
+        except Exception as e:  # noqa: BLE001
+            log("  TTS warmup failed:", e)
+
+        try:
+            for _ in self.stream_local(
+                DEFAULT_MODEL,
+                "__warmup__",
+                [{"role": "user", "content": "Hi"}],
+                max_tokens=3,
+                temperature=0.0,
+            ):
+                pass
+            self.evict_conversation("__warmup__")
+            log("  LLM warm")
+        except Exception as e:  # noqa: BLE001
+            log("  LLM warmup failed:", e)
+
+        log(f"startup ready in {time.time() - t0:.1f}s")
+
+    def evict_conversation(self, conv_id: str):
+        suffix = f":{conv_id}"
+        with self.lm_lock:
+            for k in [k for k in self.caches if k.endswith(suffix) or k == conv_id]:
+                self.caches.pop(k, None)
+
+    # -- local LLM ----------------------------------------------------------
+    def stream_local(
+        self,
+        model_key: str,
+        conv_id: str,
+        messages: list[dict],
+        max_tokens: int = 400,
+        temperature: float = 0.7,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Iterator[str]:
+        from mlx_lm.generate import generate_step
+        from mlx_lm.models.cache import make_prompt_cache, trim_prompt_cache
+        from mlx_lm.sample_utils import make_logits_processors, make_sampler
+        from mlx_lm.tokenizer_utils import NaiveStreamingDetokenizer
+
+        if model_key not in LOCAL_MODELS:
+            model_key = DEFAULT_MODEL
+        lm, tok = self.get_lm(model_key)
+        cache_key = f"{model_key}:{conv_id}"
+        norm_msgs = normalize_messages(messages)
+        try:
+            ids = tok.apply_chat_template(
+                norm_msgs, add_generation_prompt=True, tokenize=True, enable_thinking=False
+            )
+        except Exception:  # noqa: BLE001
+            ids = tok.apply_chat_template(norm_msgs, add_generation_prompt=True, tokenize=True)
+
+        sampler = make_sampler(temp=temperature, top_p=0.92)
+        detok = NaiveStreamingDetokenizer(tok)
+        eos = set(tok.eos_token_ids)
+        suppress_ids = self.lm_suppress_ids.get(model_key, [])
+        logits_processors = make_logits_processors(repetition_penalty=1.08, repetition_context_size=64)
+        if suppress_ids:
+            sup = suppress_ids
+
+            def _suppress(_tokens, logits):
+                for sid in sup:
+                    logits = logits.at[..., sid].add(-1e9)
+                return logits
+
+            logits_processors.append(_suppress)
+
+        generated: list[int] = []
+        cancelled = False
+
+        with self.lm_lock:
+            entry = self.caches.get(cache_key)
+            if entry is not None:
+                self.caches.move_to_end(cache_key)
+            cache = entry["cache"] if entry else make_prompt_cache(lm)
+            cached = entry["tokens"] if entry else []
+
+            n = 0
+            while n < min(len(cached), len(ids)) and cached[n] == ids[n]:
+                n += 1
+            if len(cached) > n:
+                trim_prompt_cache(cache, len(cached) - n)
+
+            suffix = ids[n:]
+            if not suffix:
+                suffix = ids[-1:]
+                n = len(ids) - 1
+
+            for token, _ in generate_step(
+                mx.array(suffix, mx.int32),
+                lm,
+                max_tokens=max_tokens,
+                sampler=sampler,
+                logits_processors=logits_processors,
+                prompt_cache=cache,
+            ):
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
+                token = int(token)
+                if token in eos:
+                    generated.append(token)
+                    break
+                generated.append(token)
+                detok.add_token(token)
+                seg = detok.last_segment
+                if seg:
+                    yield seg
+
+            if not cancelled:
+                detok.finalize()
+                tail = detok.last_segment
+                if tail:
+                    yield tail
+
+            self.caches[cache_key] = {"cache": cache, "tokens": ids + generated}
+            while len(self.caches) > self.max_cached_conversations:
+                self.caches.popitem(last=False)
+            if len(ids) + len(generated) > self.max_cache_tokens:
+                self.caches.pop(cache_key, None)
+
+    # -- remote OpenAI-compatible provider ----------------------------------
+    @staticmethod
+    def stream_remote(
+        provider: dict,
+        messages: list[dict],
+        max_tokens: int = 1024,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Iterator[str]:
+        url = provider["base_url"].rstrip("/") + "/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {provider['api_key']}",
+            "Content-Type": "application/json",
+        }
+        body = {
+            "model": provider["model"],
+            "messages": messages,
+            "stream": True,
+            "max_tokens": max_tokens,
+        }
+        timeout = httpx.Timeout(connect=15.0, read=300.0, write=30.0, pool=30.0)
+        with httpx.Client(timeout=timeout) as client:
+            with client.stream("POST", url, headers=headers, json=body) as r:
+                if r.status_code != 200:
+                    detail = r.read().decode(errors="replace")[:400]
+                    raise RuntimeError(f"provider returned {r.status_code}: {detail}")
+                for line in r.iter_lines():
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if not data or data == "[DONE]":
+                        if data == "[DONE]":
+                            break
+                        continue
+                    try:
+                        obj = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = obj.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    text = delta.get("content")
+                    if text:
+                        yield text
+
+    # -- ASR ----------------------------------------------------------------
+    def transcribe_pcm16(self, pcm_bytes: bytes, sample_rate: int = 16000, language: str = "auto") -> str:
+        """Ultra-low-latency direct in-memory PCM16 -> Parakeet MLX (~52ms, zero ffmpeg/disk)."""
+        if not pcm_bytes or len(pcm_bytes) < 640:
+            return ""
+        arr = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        arr = _resample_16k(arr, sample_rate)
+        if self.asr_fast is not None:
+            with self.audio_lock:
+                res = self.asr_fast.generate(mx.array(arr))
+            return (res.text or "").strip()
+        # Fallback to Cohere if Parakeet unavailable
+        wav = _wav_bytes(arr, 16000)
+        return self.transcribe(wav, "audio.wav", language=language, engine="cohere")
+
+    def transcribe(
+        self,
+        audio_bytes: bytes,
+        filename: str = "audio.webm",
+        language: str = "auto",
+        engine: str = "fast",
+    ) -> str:
+        arr = _decode_to_float16k(audio_bytes, filename)
+        if arr.size < 320:
+            return ""
+        if engine != "cohere" and self.asr_fast is not None:
+            with self.audio_lock:
+                res = self.asr_fast.generate(mx.array(arr))
+            return (res.text or "").strip()
+
+        # Cohere Transcribe 2.0 precision path
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            f.write(_wav_bytes(arr, 16000))
+            wav_path = f.name
+        try:
+            with self.audio_lock:
+                result = self.asr.generate(wav_path, language=None, transcript_mode="clean")
+            return (result.text or "").strip()
+        finally:
+            try:
+                os.unlink(wav_path)
+            except OSError:
+                pass
+
+    # -- TTS (streaming PCM + buffered WAV) ---------------------------------
+    def stream_tts_pcm(
+        self,
+        text: str,
+        voice: str = "mia_soft",
+        speed: float = 1.0,
+        language: str = "en",
+        cancel_event: Optional[threading.Event] = None,
+    ) -> Iterator[tuple[bytes, int]]:
+        """Yield (pcm16_bytes, sample_rate) chunks as quickly as possible for WebSocket live playback."""
+        text = text.strip()
+        if not text:
+            return
+
+        # 1. Danish route
+        if language == "da" or voice.startswith("da_"):
+            wav = self._synthesize_da(text, speed, voice)
+            try:
+                with wave.open(io.BytesIO(wav), "rb") as w:
+                    yield w.readframes(w.getnframes()), w.getframerate()
+            except Exception:  # noqa: BLE001
+                pass
+            return
+
+        # 2. Sesame Turbo (Chatterbox-Turbo 4-bit streaming: ~144ms first audio!)
+        if voice == "sesame_turbo":
+            model = self._ensure_turbo()
+            if model is not None:
+                with self.audio_lock:
+                    for r in model.generate(text, stream=True, streaming_interval=0.45):
+                        if cancel_event is not None and cancel_event.is_set():
+                            return
+                        pcm = _float_to_pcm16(np.array(r.audio))
+                        sr = int(getattr(r, "sample_rate", 24000) or 24000)
+                        if pcm:
+                            yield pcm, sr
+                return
+
+        # 3. Marvis 250M 8-bit (distilled Sesame CSM streaming: ~447ms first audio)
+        if voice == "sesame_marvis":
+            model = self._ensure_marvis()
+            if model is not None:
+                with self.audio_lock:
+                    for r in model.generate(
+                        text, voice="conversational_a", stream=True, streaming_interval=0.4
+                    ):
+                        if cancel_event is not None and cancel_event.is_set():
+                            return
+                        pcm = _float_to_pcm16(np.array(r.audio))
+                        sr = int(getattr(r, "sample_rate", 24000) or 24000)
+                        if pcm:
+                            yield pcm, sr
+                return
+
+        # 4. Full Sesame CSM-1B streaming
+        if voice == "sesame":
+            for pcm, sr in self._stream_csm(text, cancel_event):
+                yield pcm, sr
+            return
+
+        # 5. Kokoro 82M (~60ms full clause, supports voice blends like mia_soft = af_heart,af_nicole)
+        kokoro_voice = KOKORO_VOICE_MAP.get(voice, voice)
+        with self.audio_lock:
+            for r in self.tts.generate(text, voice=kokoro_voice, speed=speed):
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+                sr = int(getattr(r, "sample_rate", 24000) or 24000)
+                arr = _tighten_pauses_array(np.array(r.audio), sr)
+                pcm = _float_to_pcm16(arr)
+                if pcm:
+                    yield pcm, sr
+
+    def synthesize(
+        self,
+        text: str,
+        voice: str = "mia_soft",
+        speed: float = 1.0,
+        language: str = "en",
+    ) -> bytes:
+        key = (text[:1200], voice, round(float(speed), 2), language)
+        hit = self.tts_cache.get(key)
+        if hit is not None:
+            self.tts_cache.move_to_end(key)
+            return hit
+
+        if language == "da" or voice.startswith("da_"):
+            wav = self._synthesize_da(text, speed, voice)
+        elif voice in SESAME_VOICES:
+            chunks = []
+            sr = 24000
+            for pcm, rate in self.stream_tts_pcm(text, voice=voice, speed=speed, language=language):
+                chunks.append(pcm)
+                sr = rate
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(sr)
+                w.writeframes(b"".join(chunks) or b"\x00\x00")
+            wav = buf.getvalue()
+        else:
+            kokoro_voice = KOKORO_VOICE_MAP.get(voice, voice)
+            chunks = []
+            sample_rate = 24000
+            with self.audio_lock:
+                for r in self.tts.generate(text, voice=kokoro_voice, speed=speed):
+                    chunks.append(np.array(r.audio))
+                    sample_rate = int(getattr(r, "sample_rate", sample_rate) or sample_rate)
+            audio = np.concatenate(chunks) if chunks else np.zeros(1, dtype=np.float32)
+            wav = _wav_bytes(_tighten_pauses_array(audio, sample_rate), sample_rate)
+
+        self.tts_cache[key] = wav
+        while len(self.tts_cache) > 96:
+            self.tts_cache.popitem(last=False)
+        return wav
+
+    def _stream_csm(self, text: str, cancel_event: Optional[threading.Event] = None) -> Iterator[tuple[bytes, int]]:
+        """Sesame CSM-1B conversational voice with streaming."""
+        if self.csm is None:
+            from mlx_audio.tts.utils import load_model as load_tts
+
+            t = time.time()
+            log("loading Sesame CSM-1B voice...")
+            self.csm = load_tts(str(CSM_PATH))
+            log(f"  Sesame voice ready in {time.time() - t:.1f}s")
+        if self.csm_ref_text is None:
+            with self.audio_lock:
+                if self.asr_fast is not None:
+                    self.csm_ref_text = (self.asr_fast.generate(str(SESAME_PROMPT_WAV)).text or "").strip()
+                elif self.asr is not None:
+                    self.csm_ref_text = (
+                        self.asr.generate(str(SESAME_PROMPT_WAV), language="en", transcript_mode="clean").text or ""
+                    ).strip()
+        with self.audio_lock:
+            for r in self.csm.generate(
+                text,
+                ref_audio=str(SESAME_PROMPT_WAV),
+                ref_text=self.csm_ref_text,
+                stream=True,
+                streaming_interval=0.5,
+            ):
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+                pcm = _float_to_pcm16(np.array(r.audio))
+                sr = int(getattr(r, "sample_rate", 24000) or 24000)
+                if pcm:
+                    yield pcm, sr
+
+    def _synthesize_da(self, text: str, speed: float = 1.0, voice: str = "da_natural") -> bytes:
+        """Danish TTS: natural Chatterbox clone, fast Piper, then macOS Sara."""
+        da_ref = BASE / "voices" / "da_ref.wav"
+        if voice != "da_fast" and da_ref.exists():
+            try:
+                if self.tts_da is None:
+                    from mlx_audio.tts.utils import load_model as load_tts
+
+                    t = time.time()
+                    log("loading Danish Chatterbox voice...")
+                    self.tts_da = load_tts(str(MODELS / "chatterbox-multilingual-v3"))
+                    log(f"  Danish voice ready in {time.time() - t:.1f}s")
+                with self.audio_lock:
+                    r = next(
+                        iter(
+                            self.tts_da.generate(
+                                text,
+                                ref_audio=str(da_ref),
+                                lang_code="da",
+                                exaggeration=0.35,
+                                speed=speed,
+                            )
+                        )
+                    )
+                return _wav_bytes(
+                    _tighten_pauses_array(np.array(r.audio), int(getattr(r, "sample_rate", 24000) or 24000)),
+                    int(getattr(r, "sample_rate", 24000) or 24000),
+                )
+            except Exception as e:  # noqa: BLE001
+                log("natural Danish voice failed, falling back:", e)
+        import sys
+
+        piper = MODELS / "piper-da/da/da_DK/talesyntese/medium/da_DK-talesyntese-medium.onnx"
+        exe = Path(sys.executable).parent / "piper"
+        if piper.exists() and exe.exists():
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+                out = f.name
+            try:
+                p = subprocess.run(
+                    [
+                        str(exe), "-m", str(piper), "-f", out,
+                        "--length-scale", str(round(1.0 / max(speed, 0.5), 3)),
+                        "--sentence-silence", "0.12",
+                    ],
+                    input=text.encode(),
+                    capture_output=True,
+                    timeout=120,
+                )
+                if p.returncode == 0 and Path(out).stat().st_size > 1000:
+                    return _tighten_pauses(Path(out).read_bytes())
+                log("piper failed, falling back to say:", p.stderr.decode(errors="replace")[:200])
+            finally:
+                try:
+                    os.unlink(out)
+                except OSError:
+                    pass
+        rate = max(120, min(260, int(175 * speed)))
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            out = f.name
+        try:
+            subprocess.run(
+                ["say", "-v", "Sara", "-r", str(rate), "--data-format=LEI16@22050", "-o", out, text],
+                check=True,
+                capture_output=True,
+            )
+            return Path(out).read_bytes()
+        finally:
+            try:
+                os.unlink(out)
+            except OSError:
+                pass

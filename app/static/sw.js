@@ -1,4 +1,4 @@
-const CACHE = "mia-v2";
+const CACHE = "mia-v3";
 const SHELL = ["/", "/index.html", "/style.css", "/app.js", "/manifest.webmanifest",
   "/icons/icon-192.png", "/icons/icon-512.png", "/icons/apple-touch-icon.png"];
 
@@ -15,17 +15,20 @@ self.addEventListener("activate", (e) => {
 
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== "GET" || url.pathname.startsWith("/api/")) return;
-  if (e.request.mode === "navigate") {
-    // Network-first for the app shell so UI updates show up immediately.
+  if (e.request.method !== "GET" || url.pathname.startsWith("/api/") || url.pathname.startsWith("/ws/")) return;
+  const isShell = e.request.mode === "navigate" || /\.(html|js|css|webmanifest)$/.test(url.pathname) || url.pathname === "/";
+  if (isShell) {
+    // Network-first for shell/code so updates always land immediately on iOS & desktop.
     e.respondWith(
       fetch(e.request)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put("/index.html", copy));
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put(e.request, copy));
+          }
           return res;
         })
-        .catch(() => caches.match("/index.html"))
+        .catch(() => caches.match(e.request).then((hit) => hit || caches.match("/index.html")))
     );
     return;
   }
@@ -33,8 +36,10 @@ self.addEventListener("fetch", (e) => {
     caches.match(e.request).then((hit) =>
       hit ||
       fetch(e.request).then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(e.request, copy));
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(e.request, copy));
+        }
         return res;
       })
     )

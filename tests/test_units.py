@@ -4,8 +4,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 
-from server import ReasoningFilter, detect_language  # noqa: E402
-from server import ToolInterceptor  # noqa: E402
+from live import window_history  # noqa: E402
+from text_utils import (  # noqa: E402
+    ClauseSplitter,
+    ReasoningFilter,
+    ToolInterceptor,
+    clean_for_speech,
+    detect_language,
+    normalize_messages,
+)
+from tools import _is_safe_url, tool_calculate  # noqa: E402
 
 passed = failed = 0
 
@@ -32,35 +40,35 @@ for chunk in ["Hi <thin", "king>let me think", " about this</thin", "king> the a
 out += f.flush()
 check("split thinking block stripped", out, "Hi  the answer is 42.")
 
-# Channel-style reasoning
+# Channel-style & Gemma <unused94> & DeepSeek <think> reasoning
 f = ReasoningFilter()
-out = f.feed("<|channel>thought\nhidden reasoning<channel|>visible") + f.flush()
-check("channel reasoning stripped", out, "visible")
+check("channel reasoning stripped", f.feed("<|channel>thought\nhidden<channel|>visible") + f.flush(), "visible")
 
-# Nested-ish / multiple blocks
 f = ReasoningFilter()
-out = f.feed("<thinking>a</thinking>one <thinking>b</thinking>two") + f.flush()
-check("multiple blocks", out, "one two")
+check("gemma unused94 stripped", f.feed("<unused94>thought\nsecret<unused95>hello") + f.flush(), "hello")
 
-# Unclosed block at end is dropped
 f = ReasoningFilter()
-out = f.feed("start <thinking>never closes") + f.flush()
-check("unclosed block dropped", out, "start ")
+check("deepseek think stripped", f.feed("<think>pondering</think>done") + f.flush(), "done")
 
-# language detection
+# Multiple blocks & unclosed block
+f = ReasoningFilter()
+check("multiple blocks", f.feed("<thinking>a</thinking>one <thinking>b</thinking>two") + f.flush(), "one two")
+f = ReasoningFilter()
+check("unclosed block dropped", f.feed("start <thinking>never closes") + f.flush(), "start ")
+
+# Language detection
 check("danish markers", detect_language("Hej, hvordan har du det i dag?"), "da")
 check("danish chars", detect_language("Jeg kan godt lide æbler"), "da")
 check("english", detect_language("Hello, how are you doing today?"), "en")
 check("english long", detect_language("The quick brown fox jumps over the lazy dog and it is fine"), "en")
 check("empty defaults en", detect_language(""), "en")
 
-# tool interceptor: plain text passes through
+# Tool interceptor
 ti = ToolInterceptor()
 out, call = ti.feed("Just a normal answer.")
 tail, late = ti.flush()
 check("tool: plain text", (out + tail, call, late), ("Just a normal answer.", None, None))
 
-# tool call held back even when split across chunks
 ti = ToolInterceptor()
 out, calls = "", []
 for chunk in ["Sure.\n", '{"to', 'ol":"web_search","query":"x"}\n', "done"]:
@@ -74,13 +82,11 @@ if late:
 check("tool: intercepted across chunks", (out + tail, calls),
       ("Sure.\ndone", [{"tool": "web_search", "query": "x"}]))
 
-# a JSON line that is not a tool stays visible
 ti = ToolInterceptor()
 out, call = ti.feed('{"answer": 42}\n')
 tail, late = ti.flush()
 check("tool: non-tool json passes", (out + tail, call, late), ('{"answer": 42}\n', None, None))
 
-# fenced tool calls do not leak fence text
 ti = ToolInterceptor()
 out, calls = "", []
 for chunk in ["```tool\n", '{"tool":"now"}', "\n```\nDone"]:
@@ -92,6 +98,52 @@ tail, late = ti.flush()
 if late:
     calls.append(late)
 check("tool: fenced call cleaned", (out + tail, calls), ("Done", [{"tool": "now"}]))
+
+# ClauseSplitter: early clause on first chunk, full sentence after, respects abbreviations
+cs = ClauseSplitter(first_clause_min=20)
+c1 = cs.feed("Hey there, it is so nice to hear from you, ")
+check("clause: early first split", c1, ["Hey there, it is so nice to hear from you,"])
+c2 = cs.feed("Dr. Smith said it is 3.5 degrees. Ready?")
+c3 = cs.flush()
+check("clause: sentence + abbrev + decimal", c2 + ([c3] if c3 else []),
+      ["Dr. Smith said it is 3.5 degrees.", "Ready?"])
+
+# clean_for_speech: paralinguistic tags kept for Sesame Turbo, stripped otherwise
+check("speech: strip tags for kokoro",
+      clean_for_speech("Hey! [chuckle] **Nice** to see you 😊 https://example.com", keep_paralinguistic=False),
+      "Hey! Nice to see you")
+check("speech: keep tags for sesame_turbo",
+      clean_for_speech("Hey! [chuckle] **Nice** to see you", keep_paralinguistic=True),
+      "Hey! [chuckle] Nice to see you")
+check("speech: strip stage directions",
+      clean_for_speech("*(Voice chat)* Hey there! *[Waiting for response]*", keep_paralinguistic=False),
+      "Hey there!")
+
+# window_history: keeps prefix stable in blocks of 8
+h24 = [{"role": "user", "content": str(i)} for i in range(24)]
+check("window: <=24 unchanged", len(window_history(h24)), 24)
+h25 = [{"role": "user", "content": str(i)} for i in range(25)]
+h30 = [{"role": "user", "content": str(i)} for i in range(30)]
+check("window: stable start across turns 25..30",
+      (window_history(h25)[0]["content"], window_history(h30)[0]["content"]), ("8", "8"))
+
+# Safe math calculator & SSRF URL guard
+check("calc: arithmetic", tool_calculate("(12 + 8) * 3 / 2"), "30")
+check("calc: sqrt + pi", tool_calculate("round(sqrt(16) + pi, 2)"), "7.14")
+check("calc: blocks code exec", tool_calculate("__import__('os').system('ls')").startswith("Calculation error"), True)
+check("ssrf: blocks localhost", _is_safe_url("http://127.0.0.1:8899/api/health"), False)
+check("ssrf: blocks private IP", _is_safe_url("http://192.168.1.1/"), False)
+check("ssrf: blocks file scheme", _is_safe_url("file:///etc/passwd"), False)
+
+# normalize_messages: strict role alternation after proactive greetings / double assistant turns
+nm = normalize_messages([
+    {"role": "system", "content": "sys"},
+    {"role": "assistant", "content": "Hey there!"},
+    {"role": "assistant", "content": "Still there?"},
+    {"role": "user", "content": "Yeah!"},
+])
+check("normalize: strict roles", [m["role"] for m in nm], ["system", "user", "assistant", "user"])
+check("normalize: merged assistant", nm[2]["content"], "Hey there!\n\nStill there?")
 
 print(f"\npassed: {passed}  failed: {failed}")
 sys.exit(1 if failed else 0)

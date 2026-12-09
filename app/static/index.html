@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
   <title>Mia</title>
-  <meta name="description" content="Mia - private voice chat running locally on your Mac.">
-  <meta name="theme-color" content="#08090a">
+  <meta name="description" content="Mia — ultra-low-latency local voice &amp; chat assistant running on Apple Silicon.">
+  <meta name="theme-color" content="#050505">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -22,18 +22,18 @@
         <div class="logo">M</div>
         <div>
           <div class="brand-name">Mia</div>
-          <div class="brand-sub">local &middot; private</div>
+          <div class="brand-sub">local &middot; live &middot; private</div>
         </div>
         <button class="new-chat" id="newChat" title="New chat" aria-label="New chat">+</button>
       </div>
       <div class="side-search">
-        <input id="convSearch" placeholder="Search chats" autocomplete="off" enterkeyhint="search">
+        <input id="convSearch" placeholder="Search chats (&#8984;K)" autocomplete="off" enterkeyhint="search">
       </div>
       <div class="search-results" id="searchResults"></div>
       <nav class="conv-list" id="convList"></nav>
       <div class="sidebar-foot">
         <div class="status"><span class="dot" id="statusDot"></span><span id="statusText">connecting&hellip;</span></div>
-        <button class="ghost-btn" id="openSettings">Settings &amp; providers</button>
+        <button class="ghost-btn" id="openSettings">Settings, memory &amp; metrics</button>
       </div>
     </aside>
     <div class="backdrop" id="backdrop"></div>
@@ -44,57 +44,109 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>
         <div class="model-pick"><select id="providerSelect" aria-label="Model"></select></div>
-        <button class="icon-btn" id="exportBtn" aria-label="Export conversation">
+        <div class="timer-pill" id="timerPill" hidden>
+          <span class="timer-dot"></span>
+          <span id="timerText">00:00</span>
+          <button class="timer-x" id="timerCancel" aria-label="Cancel timer">&times;</button>
+        </div>
+        <button class="live-pill" id="openLiveBtn" title="Start Live Voice Call">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 4v16M8 8v8M16 8v8M4 11v2M20 11v2"/></svg>
+          <span>Live</span>
+        </button>
+        <button class="icon-btn" id="exportBtn" aria-label="Export conversation" title="Export Markdown">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
         </button>
-        <button class="icon-btn" id="openSettings2" aria-label="Settings">
+        <button class="icon-btn" id="openSettings2" aria-label="Settings" title="Settings">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
         </button>
       </header>
 
       <section class="chat" id="chat">
         <div class="empty" id="empty">
-          <div class="glyph">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a7 7 0 0 0-7 7v3a7 7 0 0 0 14 0v-3a7 7 0 0 0-7-7Z"/><path d="M5 11H3v3a7 7 0 0 0 7 7h2"/><path d="M19 11h2v3a7 7 0 0 1-7 7h-2"/><path d="M8 13h2l1.5-3 1.5 5 1-2h2"/></svg>
+          <div class="glyph" id="emptyGlyph" title="Tap to start Live Call">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M8 8v8M16 8v8M4 11v2M20 11v2"/></svg>
           </div>
           <h1>Hey, I'm Mia.</h1>
-          <p>Tap the mic and just talk &mdash; I&rsquo;ll answer out loud.</p>
+          <p>Tap <b>Live</b> for instant full-duplex voice, or message me below.</p>
           <div class="suggestions">
-            <button class="suggestion">Explain the difference between a strain and a sprain.</button>
-            <button class="suggestion">What are common side effects of ibuprofen?</button>
-            <button class="suggestion">When is a headache something to worry about?</button>
+            <button class="suggestion" data-action="live">Start a live voice call &mdash; Mia speaks first</button>
+            <button class="suggestion">What&rsquo;s the weather like in Copenhagen right now?</button>
+            <button class="suggestion">Search the latest breakthroughs in local AI models.</button>
+            <button class="suggestion">Tell me a surprising medical fact in two sentences.</button>
           </div>
         </div>
         <div class="messages" id="messages"></div>
       </section>
 
       <footer class="composer-wrap">
+        <div class="slash-menu" id="slashMenu" hidden></div>
         <div class="rec-bar" id="recBar" hidden>
           <span class="rec-dot"></span>
           <canvas id="levelCanvas"></canvas>
           <span class="rec-time" id="recTime">0.0s</span>
         </div>
+        <div class="rec-partial" id="recPartial" hidden></div>
         <div class="composer">
           <button class="mic" id="micBtn" aria-label="Record voice">
             <svg id="micIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>
             <svg id="stopIcon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="display:none"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
           </button>
-          <textarea id="input" rows="1" placeholder="Message Mia&hellip;" enterkeyhint="send"></textarea>
+          <textarea id="input" rows="1" placeholder="Message Mia or type / for commands&hellip;" enterkeyhint="send"></textarea>
           <button class="send" id="sendBtn" aria-label="Send" disabled>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
           </button>
         </div>
         <div class="hints">
-          <span id="hint">tap mic to talk &middot; replies spoken</span>
+          <span id="hint">tap mic to talk &middot; type / for commands</span>
           <span class="chips">
-            <button class="chip" id="continuityToggle">&#129504; keep talking</button>
-            <button class="chip" id="ambienceToggle">&#127769; ambience off</button>
-            <button class="chip" id="callToggle">&#128222; call mode</button>
-            <button class="chip on" id="speakToggle">&#128266; voice replies</button>
+            <button class="chip" id="ambienceToggle">ambience off</button>
+            <button class="chip" id="callToggle">live call</button>
+            <button class="chip on" id="speakToggle">voice on</button>
           </span>
         </div>
       </footer>
     </main>
+  </div>
+
+  <!-- Dedicated Monochrome Live Call Stage (Gemini Live + Sesame) -->
+  <div class="live-stage" id="liveStage" hidden aria-modal="true" role="dialog">
+    <div class="live-head">
+      <div class="live-meta">
+        <span class="live-dot" id="liveDot"></span>
+        <span class="live-state" id="liveState">Connecting&hellip;</span>
+        <span class="live-latency" id="liveLatency" hidden></span>
+      </div>
+      <div class="live-head-actions">
+        <select class="live-voice-pick" id="liveVoiceSelect" aria-label="Live voice"></select>
+        <button class="icon-btn" id="liveCloseBtn" aria-label="End live call" title="Minimize &amp; end call">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="live-center">
+      <button class="orb-wrap" id="liveOrbBtn" aria-label="Tap to interrupt or talk">
+        <canvas id="liveOrbCanvas"></canvas>
+      </button>
+      <div class="live-tool-pill" id="liveToolPill" hidden></div>
+      <div class="live-captions">
+        <div class="live-user-cap" id="liveUserCap"></div>
+        <div class="live-mia-cap" id="liveMiaCap">Starting live voice&hellip;</div>
+      </div>
+    </div>
+
+    <div class="live-controls">
+      <button class="live-ctrl" id="liveMuteBtn" aria-label="Mute microphone" title="Mute mic">
+        <svg id="liveMicOn" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>
+        <svg id="liveMicOff" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" style="display:none"><path d="M2 2l20 20"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M12 19v3"/></svg>
+      </button>
+      <button class="live-chip on" id="liveProactiveBtn" title="Mia greets first and keeps chitchatting during silence">proactive</button>
+      <button class="live-chip" id="liveAmbBtn" title="Cycle soothing background ambience">ambience</button>
+      <button class="live-ctrl" id="liveSkipBtn" aria-label="Interrupt Mia" title="Interrupt Mia">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+      </button>
+      <button class="live-end" id="liveEndBtn">End</button>
+    </div>
   </div>
 
   <dialog class="sheet" id="settingsDialog">
@@ -106,10 +158,10 @@
         </button>
       </div>
       <div class="sheet-body">
-        <h3>Voice</h3>
+        <h3>Voice &amp; Live Call</h3>
         <label class="field">Language
           <select class="inline" id="langSelect">
-            <option value="auto">Auto</option>
+            <option value="auto">Auto (EN / DA)</option>
             <option value="en">English</option>
             <option value="da">Dansk (Danish)</option>
           </select>
@@ -120,9 +172,10 @@
             <select class="inline" id="voiceSelect"></select>
           </span>
         </label>
-        <label class="field">Tone
+        <label class="field">Personality
           <select class="inline" id="toneSelect">
             <option value="warm">Warm &middot; companion</option>
+            <option value="grok">Grok &middot; sharp &amp; witty</option>
             <option value="calm">Calm &middot; ASMR</option>
             <option value="clinical">Clinical &middot; precise</option>
           </select>
@@ -130,9 +183,18 @@
         <label class="field">Speed <input type="range" id="speedRange" min="0.75" max="1.3" step="0.05" value="1"></label>
         <label class="field">Speak replies <span class="switch"><input type="checkbox" id="speakCheck" checked><i></i></span></label>
         <label class="field">Auto-send after voice <span class="switch"><input type="checkbox" id="autoSendCheck" checked><i></i></span></label>
+        <label class="field">Proactive call chitchat <span class="switch"><input type="checkbox" id="proactiveCheck" checked><i></i></span></label>
 
-        <h3>Providers</h3>
-        <p class="muted">Any OpenAI-compatible API works. Keys are stored encrypted on this Mac and never leave it except to call that provider.</p>
+        <h3>Long-Term Memory</h3>
+        <p class="muted">Facts Mia remembers across all chats. Say &ldquo;remember that&hellip;&rdquo; or add one below.</p>
+        <div id="memoryList"></div>
+        <div class="memory-add">
+          <input id="memoryInput" placeholder="Add a fact for Mia to remember&hellip;" autocomplete="off">
+          <button id="addMemoryBtn" class="mini-btn" type="button">save</button>
+        </div>
+
+        <h3>Remote Providers</h3>
+        <p class="muted">Any OpenAI-compatible API works. Keys are stored encrypted locally on this Mac.</p>
         <div id="providerList"></div>
         <div class="add-provider">
           <select id="presetSelect" class="wide">
@@ -147,9 +209,10 @@
           <button id="addProvider">Add provider</button>
         </div>
 
-        <h3>About</h3>
-        <p class="muted">Mia runs MedGemma 27B, Cohere Transcribe 2 and Kokoro TTS locally with MLX on Apple silicon. Only provider calls leave this Mac, and the app is reachable only inside your tailnet.</p>
+        <h3>Latency &amp; System</h3>
+        <p class="muted">Runs locally with MLX on Apple Silicon: Parakeet TDT v3 (52ms ASR), MedGemma 1.5 4B / 27B, Kokoro 82M, Chatterbox-Turbo 4-bit (Sesame), and Marvis 250M over a full-duplex WebSocket.</p>
         <p class="muted" id="aboutStatus"></p>
+        <div id="voiceMetricsBox" class="metrics"></div>
         <div id="metricsBox" class="metrics"></div>
       </div>
     </div>
