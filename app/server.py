@@ -1,0 +1,636 @@
+#!/usr/bin/env python3
+"""MedVoice - a local, voice-first chat gateway.
+
+Runs MedGemma 27B (MLX), Cohere Transcribe 2 (MLX) and Kokoro TTS (MLX) in one
+process, plus optional OpenAI-compatible remote providers (Abliteration,
+DeepSeek, ...). Serves the PWA and a small JSON/SSE API on one port so it can
+be exposed securely through Tailscale Serve.
+"""
+
+import argparse
+import io
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+import wave
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Optional
+
+os.environ.setdefault("ESPEAK_DATA_PATH", "/opt/homebrew/share/espeak-ng-data")
+
+import httpx
+import mlx.core as mx
+import numpy as np
+from cryptography.fernet import Fernet
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+BASE = Path(__file__).resolve().parent
+ROOT = BASE.parent
+MODELS = ROOT / "models"
+STATIC = BASE / "static"
+DB_PATH = BASE / "medvoice.db"
+SECRET_PATH = BASE / ".secret.key"
+
+MEDGEMMA_PATH = MODELS / "medgemma-27b-text-it-4bit"
+ASR_PATH = MODELS / "cohere-transcribe-2.0"
+TTS_PATH = MODELS / "Kokoro-82M-bf16"
+
+# Local chat models. Smaller ones trade a little quality for a lot of speed.
+LOCAL_MODELS = {
+    "medgemma-27b-4bit": {"label": "MedGemma 27B · 4-bit", "path": MEDGEMMA_PATH},
+    "medgemma-1.5-4b-4bit": {"label": "MedGemma 1.5 4B · 4-bit · fast", "path": MODELS / "medgemma-1.5-4b-it-4bit"},
+}
+DEFAULT_MODEL = "medgemma-27b-4bit"
+
+SYSTEM_PROMPT = (
+    "You are MedVoice, a concise medical assistant speaking out loud. "
+    "Answer in 1-4 short sentences unless the user asks for detail. "
+    "Use plain spoken text: no markdown, no lists, no headings. "
+    "Be warm, direct and careful. For emergencies or personal medical decisions, "
+    "advise seeing a clinician."
+)
+
+
+def log(*a):
+    print(time.strftime("[%H:%M:%S]"), *a, flush=True)
+
+
+# --------------------------------------------------------------------------- db
+
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
+CREATE TABLE IF NOT EXISTS conversations (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT 'New chat',
+    provider_id TEXT,
+    voice TEXT NOT NULL DEFAULT 'af_heart',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
+CREATE TABLE IF NOT EXISTS providers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    api_key_enc TEXT NOT NULL,
+    model TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+class DB:
+    def __init__(self, path: Path):
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.lock = threading.Lock()
+        with self.lock:
+            self.conn.executescript(SCHEMA)
+            cols = [r["name"] for r in self.conn.execute("PRAGMA table_info(conversations)")]
+            if "model" not in cols:
+                self.conn.execute("ALTER TABLE conversations ADD COLUMN model TEXT")
+            self.conn.commit()
+
+    def q(self, sql: str, params: tuple = ()) -> list[dict]:
+        with self.lock:
+            return [dict(r) for r in self.conn.execute(sql, params).fetchall()]
+
+    def one(self, sql: str, params: tuple = ()) -> Optional[dict]:
+        rows = self.q(sql, params)
+        return rows[0] if rows else None
+
+    def x(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+        with self.lock:
+            cur = self.conn.execute(sql, params)
+            self.conn.commit()
+            return cur
+
+
+def _fernet() -> Fernet:
+    if SECRET_PATH.exists():
+        key = SECRET_PATH.read_bytes()
+    else:
+        key = Fernet.generate_key()
+        SECRET_PATH.write_bytes(key)
+        os.chmod(SECRET_PATH, 0o600)
+    return Fernet(key)
+
+
+# ------------------------------------------------------------------------ engines
+
+
+class Engines:
+    def __init__(self):
+        self.lms: dict[str, tuple] = {}
+        self.asr = None
+        self.tts = None
+        self.lm_lock = threading.Lock()
+        self.audio_lock = threading.Lock()
+        self.caches: OrderedDict[str, dict] = OrderedDict()
+        self.max_cached_conversations = 4
+        self.max_cache_tokens = 8192
+
+    def get_lm(self, key: str):
+        if key not in LOCAL_MODELS:
+            key = DEFAULT_MODEL
+        with self.lm_lock:
+            if key not in self.lms:
+                from mlx_lm import load as load_lm
+
+                t = time.time()
+                log(f"loading {LOCAL_MODELS[key]['label']} (MLX)...")
+                self.lms[key] = load_lm(str(LOCAL_MODELS[key]["path"]))
+                log(f"  {key} ready in {time.time() - t:.1f}s")
+            return self.lms[key]
+
+    # -- loading ------------------------------------------------------------
+    def load(self):
+        t = time.time()
+        for key in LOCAL_MODELS:
+            if LOCAL_MODELS[key]["path"].exists():
+                self.get_lm(key)
+        log(f"  local chat models ready in {time.time() - t:.1f}s")
+
+        from mlx_audio.stt import load as load_stt
+
+        t = time.time()
+        log("loading Cohere Transcribe 2 (MLX)...")
+        self.asr = load_stt(str(ASR_PATH))
+        log(f"  ASR ready in {time.time() - t:.1f}s")
+
+        from mlx_audio.tts.utils import load_model as load_tts
+
+        t = time.time()
+        log("loading Kokoro 82M (MLX)...")
+        self.tts = load_tts(str(TTS_PATH))
+        log(f"  TTS ready in {time.time() - t:.1f}s")
+
+        # Warm up every model so the first real request is fast.
+        try:
+            self.synthesize("Ready.")
+            log("  TTS warm")
+        except Exception as e:  # noqa: BLE001
+            log("  TTS warmup failed:", e)
+
+    # -- local LLM ----------------------------------------------------------
+    def stream_local(self, model_key: str, conv_id: str, messages: list[dict],
+                     max_tokens: int = 400, temperature: float = 0.7):
+        from mlx_lm.generate import generate_step
+        from mlx_lm.models.cache import make_prompt_cache, trim_prompt_cache
+        from mlx_lm.sample_utils import make_sampler
+        from mlx_lm.tokenizer_utils import NaiveStreamingDetokenizer
+
+        lm, tok = self.get_lm(model_key)
+        cache_key = f"{model_key}:{conv_id}"
+        ids = tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=True)
+
+        entry = self.caches.get(cache_key)
+        if entry is not None:
+            self.caches.move_to_end(cache_key)
+        cache = entry["cache"] if entry else make_prompt_cache(lm)
+        cached = entry["tokens"] if entry else []
+
+        n = 0
+        while n < min(len(cached), len(ids)) and cached[n] == ids[n]:
+            n += 1
+        if len(cached) > n:
+            trim_prompt_cache(cache, len(cached) - n)
+
+        suffix = ids[n:]
+        if not suffix:  # degenerate: always feed at least one token
+            suffix = ids[-1:]
+            n = len(ids) - 1
+
+        sampler = make_sampler(temp=temperature, top_p=0.95)
+        detok = NaiveStreamingDetokenizer(tok)
+        eos = set(tok.eos_token_ids)
+        generated: list[int] = []
+
+        with self.lm_lock:
+            for token, _ in generate_step(
+                mx.array(suffix, mx.int32), lm, max_tokens=max_tokens,
+                sampler=sampler, prompt_cache=cache,
+            ):
+                token = int(token)
+                if token in eos:
+                    generated.append(token)
+                    break
+                generated.append(token)
+                detok.add_token(token)
+                seg = detok.last_segment
+                if seg:
+                    yield seg
+            detok.finalize()
+            tail = detok.last_segment
+            if tail:
+                yield tail
+
+        self.caches[cache_key] = {"cache": cache, "tokens": ids + generated}
+        while len(self.caches) > self.max_cached_conversations:
+            self.caches.popitem(last=False)
+        if len(ids) + len(generated) > self.max_cache_tokens:
+            self.caches.pop(cache_key, None)
+
+    # -- remote OpenAI-compatible provider ----------------------------------
+    @staticmethod
+    def stream_remote(provider: dict, messages: list[dict], max_tokens: int = 1024):
+        url = provider["base_url"].rstrip("/") + "/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {provider['api_key']}",
+            "Content-Type": "application/json",
+        }
+        body = {
+            "model": provider["model"],
+            "messages": messages,
+            "stream": True,
+            "max_tokens": max_tokens,
+        }
+        timeout = httpx.Timeout(connect=15.0, read=300.0, write=30.0, pool=30.0)
+        with httpx.Client(timeout=timeout) as client:
+            with client.stream("POST", url, headers=headers, json=body) as r:
+                if r.status_code != 200:
+                    detail = r.read().decode(errors="replace")[:400]
+                    raise RuntimeError(f"provider returned {r.status_code}: {detail}")
+                for line in r.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if not data or data == "[DONE]":
+                        if data == "[DONE]":
+                            break
+                        continue
+                    try:
+                        obj = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = obj.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    text = delta.get("content")
+                    if text:
+                        yield text
+
+    # -- ASR ----------------------------------------------------------------
+    def transcribe(self, audio_bytes: bytes, filename: str = "audio") -> str:
+        suffix = Path(filename).suffix or ".audio"
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as f:
+            f.write(audio_bytes)
+            raw = f.name
+        wav = raw + ".wav"
+        try:
+            p = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", raw,
+                 "-ar", "16000", "-ac", "1", wav],
+                capture_output=True,
+            )
+            if p.returncode != 0:
+                raise RuntimeError("could not decode audio: " + p.stderr.decode(errors="replace")[:300])
+            with self.audio_lock:
+                result = self.asr.generate(wav, language=None, transcript_mode="clean")
+            return (result.text or "").strip()
+        finally:
+            for path in (raw, wav):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+    # -- TTS ----------------------------------------------------------------
+    def synthesize(self, text: str, voice: str = "af_heart", speed: float = 1.0) -> bytes:
+        chunks = []
+        sample_rate = 24000
+        with self.audio_lock:
+            for r in self.tts.generate(text, voice=voice, speed=speed):
+                chunks.append(np.array(r.audio))
+                sample_rate = getattr(r, "sample_rate", sample_rate) or sample_rate
+        audio = np.concatenate(chunks) if chunks else np.zeros(1, dtype=np.float32)
+        pcm16 = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(int(sample_rate))
+            w.writeframes(pcm16.tobytes())
+        return buf.getvalue()
+
+
+# ---------------------------------------------------------------------- app/db
+
+db = DB(DB_PATH)
+fernet = _fernet()
+engines = Engines()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await __import__("asyncio").to_thread(engines.load)
+    log(f"all models loaded, active memory {mx.get_active_memory() / 1e9:.1f} GB")
+    yield
+
+
+api = FastAPI(title="MedVoice", lifespan=lifespan)
+
+
+# ---------------------------------------------------------------------- models
+
+
+class NewConversation(BaseModel):
+    provider_id: Optional[str] = None
+    voice: str = "af_heart"
+    model: Optional[str] = None
+
+
+class PatchConversation(BaseModel):
+    title: Optional[str] = None
+    provider_id: Optional[str] = None
+    voice: Optional[str] = None
+    model: Optional[str] = None
+
+
+class ChatRequest(BaseModel):
+    conversation_id: str
+    text: str
+    max_tokens: int = 400
+    temperature: float = 0.7
+
+
+class TTSRequest(BaseModel):
+    text: str
+    voice: str = "af_heart"
+    speed: float = 1.0
+
+
+class NewProvider(BaseModel):
+    name: str
+    base_url: str
+    api_key: str
+    model: str
+
+
+# ------------------------------------------------------------------- endpoints
+
+
+@api.get("/api/health")
+def health():
+    return {
+        "status": "ok",
+        "models": {
+            "medgemma": bool(engines.lms),
+            "asr": engines.asr is not None,
+            "tts": engines.tts is not None,
+        },
+        "loaded_local_models": list(engines.lms.keys()),
+        "active_memory_gb": round(mx.get_active_memory() / 1e9, 2),
+    }
+
+
+@api.get("/api/models")
+def list_models():
+    return [
+        {"key": key, "label": spec["label"], "available": spec["path"].exists()}
+        for key, spec in LOCAL_MODELS.items()
+    ]
+
+
+@api.get("/api/conversations")
+def list_conversations():
+    return db.q(
+        "SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count "
+        "FROM conversations c ORDER BY c.updated_at DESC"
+    )
+
+
+@api.post("/api/conversations")
+def create_conversation(body: NewConversation):
+    cid = uuid.uuid4().hex[:12]
+    now = time.time()
+    db.x(
+        "INSERT INTO conversations (id, title, provider_id, voice, model, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+        (cid, "New chat", body.provider_id, body.voice, body.model, now, now),
+    )
+    return db.one("SELECT * FROM conversations WHERE id=?", (cid,))
+
+
+@api.get("/api/conversations/{cid}")
+def get_conversation(cid: str):
+    conv = db.one("SELECT * FROM conversations WHERE id=?", (cid,))
+    if not conv:
+        raise HTTPException(404, "conversation not found")
+    conv["messages"] = db.q(
+        "SELECT id, role, content, created_at FROM messages WHERE conversation_id=? ORDER BY id", (cid,)
+    )
+    return conv
+
+
+@api.patch("/api/conversations/{cid}")
+def patch_conversation(cid: str, body: PatchConversation):
+    fields, values = [], []
+    for name in ("title", "provider_id", "voice", "model"):
+        value = getattr(body, name)
+        if value is not None or name == "provider_id":
+            fields.append(f"{name}=?")
+            values.append(value)
+    if not fields:
+        raise HTTPException(400, "nothing to update")
+    values += [time.time(), cid]
+    db.x(f"UPDATE conversations SET {', '.join(fields)}, updated_at=? WHERE id=?", tuple(values))
+    return db.one("SELECT * FROM conversations WHERE id=?", (cid,))
+
+
+@api.delete("/api/conversations/{cid}")
+def delete_conversation(cid: str):
+    db.x("DELETE FROM conversations WHERE id=?", (cid,))
+    engines.caches.pop(cid, None)
+    return {"deleted": cid}
+
+
+@api.post("/api/stt")
+async def speech_to_text(file: UploadFile = File(...)):
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "empty audio")
+    import asyncio
+
+    try:
+        text = await asyncio.to_thread(engines.transcribe, data, file.filename or "audio.webm")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, str(e)) from e
+    return {"text": text}
+
+
+@api.post("/api/tts")
+async def text_to_speech(body: TTSRequest):
+    import asyncio
+
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "empty text")
+    wav = await asyncio.to_thread(engines.synthesize, text[:1200], body.voice, body.speed)
+    return Response(content=wav, media_type="audio/wav")
+
+
+@api.get("/api/providers")
+def list_providers():
+    rows = db.q("SELECT id, name, base_url, model, created_at FROM providers ORDER BY created_at")
+    return rows
+
+
+@api.post("/api/providers")
+def add_provider(body: NewProvider):
+    pid = uuid.uuid4().hex[:12]
+    db.x(
+        "INSERT INTO providers (id, name, base_url, api_key_enc, model, created_at) VALUES (?,?,?,?,?,?)",
+        (pid, body.name, body.base_url.rstrip("/"), fernet.encrypt(body.api_key.encode()).decode(),
+         body.model, time.time()),
+    )
+    return {"id": pid}
+
+
+@api.delete("/api/providers/{pid}")
+def delete_provider(pid: str):
+    db.x("DELETE FROM providers WHERE id=?", (pid,))
+    db.x("UPDATE conversations SET provider_id=NULL WHERE provider_id=?", (pid,))
+    return {"deleted": pid}
+
+
+@api.post("/api/providers/{pid}/test")
+def test_provider(pid: str):
+    provider = _provider(pid)
+    try:
+        text = ""
+        for delta in engines.stream_remote(provider, [{"role": "user", "content": "Say OK."}], max_tokens=8):
+            text += delta
+        return {"ok": True, "reply": text.strip()}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+
+
+def _provider(pid: str) -> dict:
+    row = db.one("SELECT * FROM providers WHERE id=?", (pid,))
+    if not row:
+        raise HTTPException(404, "provider not found")
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "base_url": row["base_url"],
+        "model": row["model"],
+        "api_key": fernet.decrypt(row["api_key_enc"].encode()).decode(),
+    }
+
+
+@api.post("/api/chat")
+async def chat(body: ChatRequest):
+    conv = db.one("SELECT * FROM conversations WHERE id=?", (body.conversation_id,))
+    if not conv:
+        raise HTTPException(404, "conversation not found")
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "empty message")
+
+    db.x(
+        "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
+        (conv["id"], "user", text, time.time()),
+    )
+    if conv["title"] == "New chat":
+        db.x("UPDATE conversations SET title=? WHERE id=?", (text[:60], conv["id"]))
+
+    history = db.q(
+        "SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id", (conv["id"],)
+    )
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history[-10:]
+
+    provider = _provider(conv["provider_id"]) if conv["provider_id"] else None
+    queue: "asyncio.Queue[tuple[str, Any]]" = None
+    loop = None
+
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    queue = asyncio.Queue()
+
+    def worker():
+        chunks: list[str] = []
+        try:
+            if provider:
+                stream = engines.stream_remote(provider, messages, max_tokens=max(body.max_tokens, 64))
+            else:
+                stream = engines.stream_local(
+                    conv["model"] or DEFAULT_MODEL, conv["id"], messages,
+                    max_tokens=body.max_tokens, temperature=body.temperature,
+                )
+            for delta in stream:
+                chunks.append(delta)
+                loop.call_soon_threadsafe(queue.put_nowait, ("delta", delta))
+        except Exception as e:  # noqa: BLE001
+            loop.call_soon_threadsafe(queue.put_nowait, ("error", str(e)))
+        finally:
+            reply = "".join(chunks).strip()
+            if reply:
+                db.x(
+                    "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
+                    (conv["id"], "assistant", reply, time.time()),
+                )
+                db.x("UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), conv["id"]))
+            loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    async def events():
+        while True:
+            kind, payload = await queue.get()
+            if kind == "delta":
+                yield f"data: {json.dumps({'type': 'delta', 'text': payload})}\n\n"
+            elif kind == "error":
+                yield f"data: {json.dumps({'type': 'error', 'message': payload})}\n\n"
+            else:
+                yield f"data: {json.dumps({'type': 'done'})}\n\n"
+                break
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# Static PWA (mounted last so /api wins).
+api.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
+
+
+def main():
+    import uvicorn
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8899)
+    args = parser.parse_args()
+    uvicorn.run(api, host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

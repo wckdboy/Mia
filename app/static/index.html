@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>MedVoice</title>
+  <meta name="description" content="Private voice chat with MedGemma, running locally on your Mac.">
+  <meta name="theme-color" content="#08090a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="MedVoice">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="logo">M</div>
+        <div>
+          <div class="brand-name">MedVoice</div>
+          <div class="brand-sub">local &middot; private</div>
+        </div>
+        <button class="new-chat" id="newChat" title="New chat" aria-label="New chat">+</button>
+      </div>
+      <nav class="conv-list" id="convList"></nav>
+      <div class="sidebar-foot">
+        <div class="status"><span class="dot" id="statusDot"></span><span id="statusText">connecting&hellip;</span></div>
+        <button class="ghost-btn" id="openSettings">Settings &amp; providers</button>
+      </div>
+    </aside>
+    <div class="backdrop" id="backdrop"></div>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="icon-btn only-mobile" id="menuBtn" aria-label="Menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <div class="model-pick"><select id="providerSelect" aria-label="Model"></select></div>
+        <button class="icon-btn" id="openSettings2" aria-label="Settings">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
+        </button>
+      </header>
+
+      <section class="chat" id="chat">
+        <div class="empty" id="empty">
+          <div class="glyph">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a7 7 0 0 0-7 7v3a7 7 0 0 0 14 0v-3a7 7 0 0 0-7-7Z"/><path d="M5 11H3v3a7 7 0 0 0 7 7h2"/><path d="M19 11h2v3a7 7 0 0 1-7 7h-2"/><path d="M8 13h2l1.5-3 1.5 5 1-2h2"/></svg>
+          </div>
+          <h1>How can I help?</h1>
+          <p>Tap the mic and just talk. I&rsquo;ll answer out loud.</p>
+          <div class="suggestions">
+            <button class="suggestion">Explain the difference between a strain and a sprain.</button>
+            <button class="suggestion">What are common side effects of ibuprofen?</button>
+            <button class="suggestion">When is a headache something to worry about?</button>
+          </div>
+        </div>
+        <div class="messages" id="messages"></div>
+      </section>
+
+      <footer class="composer-wrap">
+        <div class="composer">
+          <button class="mic" id="micBtn" aria-label="Record voice">
+            <svg id="micIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>
+            <svg id="stopIcon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="display:none"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          </button>
+          <textarea id="input" rows="1" placeholder="Message MedVoice&hellip;" enterkeyhint="send"></textarea>
+          <button class="send" id="sendBtn" aria-label="Send" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+          </button>
+        </div>
+        <div class="hints">
+          <span id="hint">tap mic to talk &middot; replies spoken</span>
+          <button class="chip on" id="speakToggle">&#128266; voice replies</button>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <dialog class="sheet" id="settingsDialog">
+    <div class="sheet-inner">
+      <div class="sheet-head">
+        <h2>Settings</h2>
+        <button class="icon-btn" id="closeSettings" aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="sheet-body">
+        <h3>Voice</h3>
+        <label class="field">Voice
+          <select class="inline" id="voiceSelect">
+            <option value="af_heart">Heart &middot; warm female (default)</option>
+            <option value="af_bella">Bella &middot; expressive female</option>
+            <option value="af_nicole">Nicole &middot; calm female</option>
+            <option value="am_michael">Michael &middot; male</option>
+            <option value="am_adam">Adam &middot; male</option>
+            <option value="bf_emma">Emma &middot; British female</option>
+          </select>
+        </label>
+        <label class="field">Speed <input type="range" id="speedRange" min="0.75" max="1.3" step="0.05" value="1"></label>
+        <label class="field">Speak replies <span class="switch"><input type="checkbox" id="speakCheck" checked><i></i></span></label>
+        <label class="field">Auto-send after voice <span class="switch"><input type="checkbox" id="autoSendCheck" checked><i></i></span></label>
+
+        <h3>Providers</h3>
+        <p class="muted">Any OpenAI-compatible API works. Keys are stored encrypted on this Mac and never leave it except to call that provider.</p>
+        <div id="providerList"></div>
+        <div class="add-provider">
+          <select id="presetSelect" class="wide">
+            <option value="abliteration">Abliteration.ai</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="custom">Custom provider&hellip;</option>
+          </select>
+          <input id="provName" placeholder="Name" autocomplete="off">
+          <input id="provModel" placeholder="Model id" autocomplete="off">
+          <input id="provBase" class="wide" placeholder="Base URL (https://&hellip;/v1)" autocomplete="off" inputmode="url">
+          <input id="provKey" class="wide" type="password" placeholder="API key" autocomplete="off">
+          <button id="addProvider">Add provider</button>
+        </div>
+
+        <h3>About</h3>
+        <p class="muted">MedVoice runs MedGemma 27B, Cohere Transcribe 2 and Kokoro TTS locally with MLX on Apple silicon. Only provider calls leave this Mac, and the app is reachable only inside your tailnet.</p>
+        <p class="muted" id="aboutStatus"></p>
+      </div>
+    </div>
+  </dialog>
+
+  <audio id="player"></audio>
+  <script src="/app.js"></script>
+</body>
+</html>

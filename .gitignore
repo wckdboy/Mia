@@ -1,0 +1,7 @@
+.venv/
+models/
+app/medvoice.db*
+app/.secret.key
+__pycache__/
+*.pyc
+.DS_Store
