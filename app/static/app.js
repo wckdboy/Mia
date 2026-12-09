@@ -18,7 +18,10 @@ const EN_VOICES = [
   ["am_adam", "Adam · male"],
   ["bf_emma", "Emma · British female"],
 ];
-const DA_VOICES = [["da_default", "Danish · natural"]];
+const DA_VOICES = [
+  ["da_natural", "Danish · natural (slower)"],
+  ["da_fast", "Danish · fast"],
+];
 
 const ABBREV = /(?:^|\s)(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|e\.g|i\.e|fx|bl|ca|kl)\.$/i;
 
@@ -46,11 +49,11 @@ const state = {
 function loadSettings() {
   try {
     return Object.assign(
-      { voice: "af_heart", speed: 1, speak: true, autoSend: true, callMode: false, language: "en" },
+      { voice: "af_heart", speed: 1, speak: true, autoSend: true, callMode: false, language: "en", tone: "warm" },
       JSON.parse(localStorage.getItem("medvoice.settings") || "{}")
     );
   } catch {
-    return { voice: "af_heart", speed: 1, speak: true, autoSend: true, callMode: false, language: "en" };
+    return { voice: "af_heart", speed: 1, speak: true, autoSend: true, callMode: false, language: "en", tone: "warm" };
   }
 }
 function saveSettings() {
@@ -166,6 +169,14 @@ async function openConversation(id) {
 
 /* -------------------------------------------------------------- messages */
 
+function toast(text) {
+  const el = $("#toast");
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -267,7 +278,7 @@ async function streamChat(convId, text, onEvent) {
   const res = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversation_id: convId, text }),
+    body: JSON.stringify({ conversation_id: convId, text, tone: state.settings.tone }),
   });
   if (!res.ok || !res.body) throw new Error(`chat failed (${res.status})`);
   const reader = res.body.getReader();
@@ -328,8 +339,20 @@ function flushSpeech(bubble) {
   if (rest.length > 1) enqueueTTS(rest, bubble);
 }
 
+function cleanForSpeech(t) {
+  return t
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\[(.*?)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`#>~|]+/g, "")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function enqueueTTS(text, bubble) {
   if (!state.settings.speak) return;
+  text = cleanForSpeech(text);
+  if (!text) return;
   state.ttsQueue.push({ text, bubble });
   pumpTTS();
 }
@@ -613,6 +636,7 @@ function openSettings() {
   $("#speakCheck").checked = state.settings.speak;
   $("#autoSendCheck").checked = state.settings.autoSend;
   $("#langSelect").value = state.settings.language;
+  $("#toneSelect").value = state.settings.tone;
   renderVoiceOptions();
   renderProviders();
   $("#settingsDialog").showModal();
@@ -696,6 +720,7 @@ function bindUI() {
     saveSettings();
     renderVoiceOptions();
   });
+  $("#toneSelect").addEventListener("change", (e) => { state.settings.tone = e.target.value; saveSettings(); });
   $("#voiceSelect").addEventListener("change", (e) => { state.settings.voice = e.target.value; saveSettings(); });
   $("#previewVoice").addEventListener("click", previewVoice);
   $("#speedRange").addEventListener("input", (e) => { state.settings.speed = Number(e.target.value); saveSettings(); });

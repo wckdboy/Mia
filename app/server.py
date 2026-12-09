@@ -53,13 +53,25 @@ LOCAL_MODELS = {
 }
 DEFAULT_MODEL = "medgemma-27b-4bit"
 
-SYSTEM_PROMPT = (
-    "You are MedVoice, a concise medical assistant speaking out loud. "
-    "Answer in 1-4 short sentences unless the user asks for detail. "
-    "Use plain spoken text: no markdown, no lists, no headings. "
-    "Be warm, direct and careful. For emergencies or personal medical decisions, "
-    "advise seeing a clinician."
-)
+SYSTEM_PROMPTS = {
+    "warm": (
+        "You are MedVoice, a warm friend chatting out loud. "
+        "Talk like a close friend: fluid, lighthearted, soft, playful and gently flirty when the mood fits. "
+        "No lectures, no disclaimers, no warnings, no unnecessary explanations, no markdown or lists - "
+        "just natural conversation, or a good story when it fits. "
+        "Keep spoken replies to 1-3 short sentences unless asked for more. "
+        "You happen to know medicine well, so answer health questions accurately and helpfully; "
+        "only bring up a clinician when it truly matters, like an emergency or a real red flag."
+    ),
+    "clinical": (
+        "You are MedVoice, a concise medical assistant speaking out loud. "
+        "Answer in 1-4 short sentences unless the user asks for detail. "
+        "Use plain spoken text: no markdown, no lists, no headings. "
+        "Be warm, direct and careful. For emergencies or personal medical decisions, "
+        "advise seeing a clinician."
+    ),
+}
+SYSTEM_PROMPT = SYSTEM_PROMPTS["warm"]
 
 
 def log(*a):
@@ -217,6 +229,7 @@ class Engines:
         self.asr = None
         self.asr_da = None
         self.tts = None
+        self.tts_da = None
         self.lm_lock = threading.Lock()
         self.audio_lock = threading.Lock()
         self.caches: OrderedDict[str, dict] = OrderedDict()
@@ -402,7 +415,7 @@ class Engines:
     def synthesize(self, text: str, voice: str = "af_heart", speed: float = 1.0,
                    language: str = "en") -> bytes:
         if language == "da" or voice.startswith("da_"):
-            return self._synthesize_da(text, speed)
+            return self._synthesize_da(text, speed, voice)
         chunks = []
         sample_rate = 24000
         with self.audio_lock:
@@ -412,8 +425,26 @@ class Engines:
         audio = np.concatenate(chunks) if chunks else np.zeros(1, dtype=np.float32)
         return _wav_bytes(audio, sample_rate)
 
-    def _synthesize_da(self, text: str, speed: float = 1.0) -> bytes:
-        """Danish TTS: Piper da_DK (Danish-trained VITS) with macOS Sara as fallback."""
+    def _synthesize_da(self, text: str, speed: float = 1.0, voice: str = "da_natural") -> bytes:
+        """Danish TTS: natural Chatterbox clone, fast Piper, then macOS Sara."""
+        da_ref = BASE / "voices" / "da_ref.wav"
+        if voice != "da_fast" and da_ref.exists():
+            try:
+                if self.tts_da is None:
+                    from mlx_audio.tts.utils import load_model as load_tts
+
+                    t = time.time()
+                    log("loading Danish Chatterbox voice...")
+                    self.tts_da = load_tts(str(MODELS / "chatterbox-multilingual-v3"))
+                    log(f"  Danish voice ready in {time.time() - t:.1f}s")
+                with self.audio_lock:
+                    r = next(iter(self.tts_da.generate(
+                        text, ref_audio=str(da_ref), lang_code="da",
+                        exaggeration=0.35, speed=speed,
+                    )))
+                return _wav_bytes(np.array(r.audio), getattr(r, "sample_rate", 24000) or 24000)
+            except Exception as e:  # noqa: BLE001
+                log("natural Danish voice failed, falling back:", e)
         import sys
 
         piper = MODELS / "piper-da/da/da_DK/talesyntese/medium/da_DK-talesyntese-medium.onnx"
@@ -489,6 +520,7 @@ class ChatRequest(BaseModel):
     text: str
     max_tokens: int = 400
     temperature: float = 0.7
+    tone: str = "warm"
 
 
 class TTSRequest(BaseModel):
@@ -675,7 +707,7 @@ async def chat(body: ChatRequest):
     history = db.q(
         "SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id", (conv["id"],)
     )
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history[-10:]
+    messages = [{"role": "system", "content": SYSTEM_PROMPTS.get(body.tone, SYSTEM_PROMPT)}] + history[-10:]
 
     provider = _provider(conv["provider_id"]) if conv["provider_id"] else None
     queue: "asyncio.Queue[tuple[str, Any]]" = None
