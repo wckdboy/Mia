@@ -210,12 +210,18 @@ function addMessage(role, text) {
   return el;
 }
 
-function addMeta(el, text) {
+function addMeta(el, text, stats) {
   const meta = document.createElement("div");
   meta.className = "meta";
+  const timing = stats ? `<span class="timing">${stats.ttft.toFixed(2)}s first · ${stats.total.toFixed(1)}s total</span>` : "";
   meta.innerHTML = `<button class="replay" title="Play again">
-      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v-1a8 8 0 1 1 2.3 5.6"/><path d="M3 4v7h7"/></svg> replay</button>`;
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v-1a8 8 0 1 1 2.3 5.6"/><path d="M3 4v7h7"/></svg> replay</button>
+      <button class="copy" title="Copy text">copy</button>${timing}`;
   meta.querySelector(".replay").addEventListener("click", () => replay(el, text));
+  meta.querySelector(".copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(text); toast("Copied"); }
+    catch { toast("Copy failed"); }
+  });
   el.querySelector(".body").appendChild(meta);
 }
 
@@ -233,6 +239,9 @@ async function send(opts = {}) {
   const text = continuation ? "" : input.value.trim();
   if (state.streaming) return;
   if (!continuation && !text) return;
+  const convId = state.conv.id;
+  const t0 = performance.now();
+  let ttftMs = 0;
   audioUnlock();
   if (!continuation) {
     input.value = "";
@@ -254,7 +263,7 @@ async function send(opts = {}) {
   try {
     await streamChat(state.conv.id, text, continuation, state.abort.signal, (ev) => {
       if (ev.type === "delta") {
-        if (!started) { started = true; textEl.textContent = ""; }
+        if (!started) { started = true; textEl.textContent = ""; ttftMs = performance.now() - t0; }
         full += ev.text;
         textEl.textContent = full;
         scrollBottom();
@@ -269,15 +278,15 @@ async function send(opts = {}) {
   state.abort = null;
   flushSpeech(bubble);
   textEl.classList.remove("cursor");
-  addMeta(bubble, full);
+  addMeta(bubble, full, { ttft: ttftMs / 1000, total: (performance.now() - t0) / 1000 });
   state.streaming = false;
   updateSend();
-  if (state.conv) {
+  const conv = state.convs.find((x) => x.id === convId);
+  if (state.conv && state.conv.id === convId) {
     if (!continuation) state.conv.messages.push({ role: "user", content: text });
     state.conv.messages.push({ role: "assistant", content: full });
-    const c = state.convs.find((x) => x.id === state.conv.id);
-    if (c && c.title === "New chat" && text) { c.title = text.slice(0, 60); renderConvList(); }
   }
+  if (conv && conv.title === "New chat" && text) { conv.title = text.slice(0, 60); renderConvList(); }
   if (!state.playing && !state.audioQueue.length) maybeListen();
 }
 
@@ -429,9 +438,23 @@ function replay(el, text) {
 function maybeListen() {
   if (!state.settings.callMode && !state.settings.continuity) return;
   if (state.recording || state.streaming || state.ttsBusy || state.ttsQueue.length || state.audioQueue.length) return;
-  setTimeout(() => {
+  clearTimeout(state.listenTimer);
+  state.listenTimer = setTimeout(() => {
     if ((state.settings.callMode || state.settings.continuity) && !state.recording && !state.playing) toggleRecording();
   }, 350);
+}
+
+async function acquireWakeLock() {
+  try {
+    if ("wakeLock" in navigator && !state.wakeLock) {
+      state.wakeLock = await navigator.wakeLock.request("screen");
+      state.wakeLock.addEventListener("release", () => { state.wakeLock = null; });
+    }
+  } catch {}
+}
+
+function releaseWakeLock() {
+  if (state.wakeLock) { state.wakeLock.release().catch(() => {}); state.wakeLock = null; }
 }
 
 function audioUnlock() {
@@ -506,6 +529,7 @@ async function toggleRecording() {
   rec.start();
   state.recording = rec;
   state.recStream = stream;
+  acquireWakeLock();
   startVAD(stream, rec);
   setRecordingUI(true);
 }
@@ -567,7 +591,7 @@ function drawLevel() {
   for (let i = 0; i < bars; i++) {
     const v = Math.min(1, state.levelHistory[n - bars + i] * 9);
     const bh = Math.max(2 * dpr, v * h);
-    ctx.fillStyle = `rgba(185, 245, 208, ${0.35 + v * 0.65})`;
+    ctx.fillStyle = `rgba(237, 237, 237, ${0.3 + v * 0.7})`;
     const x = i * bw;
     ctx.beginPath();
     ctx.roundRect(x, (h - bh) / 2, bw * 0.55, bh, bw * 0.3);
@@ -582,6 +606,7 @@ function stopRecording() {
 function cleanupRecording() {
   state.recording = null;
   cancelAnimationFrame(state.vadRaf);
+  releaseWakeLock();
   if (state.recCtx) { state.recCtx.close().catch(() => {}); state.recCtx = null; }
   if (state.recStream) { state.recStream.getTracks().forEach((t) => t.stop()); state.recStream = null; }
   setRecordingUI(false);
@@ -838,7 +863,10 @@ function bindUI() {
   $("#openSettings2").addEventListener("click", openSettings);
   $("#closeSettings").addEventListener("click", () => $("#settingsDialog").close());
   $("#micBtn").addEventListener("click", toggleRecording);
-  $("#sendBtn").addEventListener("click", send);
+  $("#sendBtn").addEventListener("click", () => {
+    if (state.streaming) { if (state.abort) state.abort.abort(); return; }
+    send();
+  });
   $("#input").addEventListener("input", () => { autoGrow(); updateSend(); });
   $("#input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
@@ -951,7 +979,13 @@ function autoGrow() {
 }
 
 function updateSend() {
-  $("#sendBtn").disabled = !$("#input").value.trim() || state.streaming;
+  const btn = $("#sendBtn");
+  const streaming = state.streaming;
+  btn.disabled = !streaming && !$("#input").value.trim();
+  btn.classList.toggle("stop", streaming);
+  btn.innerHTML = streaming
+    ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>'
+    : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>';
 }
 
 boot();

@@ -292,6 +292,7 @@ class Engines:
         self.lm_lock = threading.Lock()
         self.audio_lock = threading.Lock()
         self.caches: OrderedDict[str, dict] = OrderedDict()
+        self.tts_cache: OrderedDict[tuple, bytes] = OrderedDict()
         self.max_cached_conversations = 4
         self.max_cache_tokens = 8192
 
@@ -356,29 +357,29 @@ class Engines:
         cache_key = f"{model_key}:{conv_id}"
         ids = tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=True)
 
-        entry = self.caches.get(cache_key)
-        if entry is not None:
-            self.caches.move_to_end(cache_key)
-        cache = entry["cache"] if entry else make_prompt_cache(lm)
-        cached = entry["tokens"] if entry else []
-
-        n = 0
-        while n < min(len(cached), len(ids)) and cached[n] == ids[n]:
-            n += 1
-        if len(cached) > n:
-            trim_prompt_cache(cache, len(cached) - n)
-
-        suffix = ids[n:]
-        if not suffix:  # degenerate: always feed at least one token
-            suffix = ids[-1:]
-            n = len(ids) - 1
-
         sampler = make_sampler(temp=temperature, top_p=0.95)
         detok = NaiveStreamingDetokenizer(tok)
         eos = set(tok.eos_token_ids)
         generated: list[int] = []
 
         with self.lm_lock:
+            entry = self.caches.get(cache_key)
+            if entry is not None:
+                self.caches.move_to_end(cache_key)
+            cache = entry["cache"] if entry else make_prompt_cache(lm)
+            cached = entry["tokens"] if entry else []
+
+            n = 0
+            while n < min(len(cached), len(ids)) and cached[n] == ids[n]:
+                n += 1
+            if len(cached) > n:
+                trim_prompt_cache(cache, len(cached) - n)
+
+            suffix = ids[n:]
+            if not suffix:  # degenerate: always feed at least one token
+                suffix = ids[-1:]
+                n = len(ids) - 1
+
             for token, _ in generate_step(
                 mx.array(suffix, mx.int32), lm, max_tokens=max_tokens,
                 sampler=sampler, prompt_cache=cache,
@@ -397,11 +398,11 @@ class Engines:
             if tail:
                 yield tail
 
-        self.caches[cache_key] = {"cache": cache, "tokens": ids + generated}
-        while len(self.caches) > self.max_cached_conversations:
-            self.caches.popitem(last=False)
-        if len(ids) + len(generated) > self.max_cache_tokens:
-            self.caches.pop(cache_key, None)
+            self.caches[cache_key] = {"cache": cache, "tokens": ids + generated}
+            while len(self.caches) > self.max_cached_conversations:
+                self.caches.popitem(last=False)
+            if len(ids) + len(generated) > self.max_cache_tokens:
+                self.caches.pop(cache_key, None)
 
     # -- remote OpenAI-compatible provider ----------------------------------
     @staticmethod
@@ -475,16 +476,26 @@ class Engines:
     # -- TTS ----------------------------------------------------------------
     def synthesize(self, text: str, voice: str = "af_heart", speed: float = 1.0,
                    language: str = "en") -> bytes:
+        key = (text[:1200], voice, round(float(speed), 2), language)
+        hit = self.tts_cache.get(key)
+        if hit is not None:
+            self.tts_cache.move_to_end(key)
+            return hit
         if language == "da" or voice.startswith("da_"):
-            return self._synthesize_da(text, speed, voice)
-        chunks = []
-        sample_rate = 24000
-        with self.audio_lock:
-            for r in self.tts.generate(text, voice=voice, speed=speed):
-                chunks.append(np.array(r.audio))
-                sample_rate = getattr(r, "sample_rate", sample_rate) or sample_rate
-        audio = np.concatenate(chunks) if chunks else np.zeros(1, dtype=np.float32)
-        return _tighten_pauses(_wav_bytes(audio, sample_rate))
+            wav = self._synthesize_da(text, speed, voice)
+        else:
+            chunks = []
+            sample_rate = 24000
+            with self.audio_lock:
+                for r in self.tts.generate(text, voice=voice, speed=speed):
+                    chunks.append(np.array(r.audio))
+                    sample_rate = getattr(r, "sample_rate", sample_rate) or sample_rate
+            audio = np.concatenate(chunks) if chunks else np.zeros(1, dtype=np.float32)
+            wav = _tighten_pauses(_wav_bytes(audio, sample_rate))
+        self.tts_cache[key] = wav
+        while len(self.tts_cache) > 64:
+            self.tts_cache.popitem(last=False)
+        return wav
 
     def _synthesize_da(self, text: str, speed: float = 1.0, voice: str = "da_natural") -> bytes:
         """Danish TTS: natural Chatterbox clone, fast Piper, then macOS Sara."""
