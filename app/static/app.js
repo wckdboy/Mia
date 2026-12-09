@@ -47,13 +47,12 @@ const state = {
 };
 
 function loadSettings() {
+  const deviceLang = (navigator.language || "en").toLowerCase().startsWith("da") ? "da" : "en";
+  const defaults = { voice: "af_heart", speed: 1, speak: true, autoSend: true, callMode: false, continuity: false, language: deviceLang, tone: "warm", ambience: "off", ambienceVol: 0.12 };
   try {
-    return Object.assign(
-      { voice: "af_heart", speed: 1, speak: true, autoSend: true, callMode: false, language: "en", tone: "warm" },
-      JSON.parse(localStorage.getItem("medvoice.settings") || "{}")
-    );
+    return Object.assign(defaults, JSON.parse(localStorage.getItem("medvoice.settings") || "{}"));
   } catch {
-    return { voice: "af_heart", speed: 1, speak: true, autoSend: true, callMode: false, language: "en", tone: "warm" };
+    return defaults;
   }
 }
 function saveSettings() {
@@ -228,15 +227,19 @@ function scrollBottom(force = false) {
 
 /* ---------------------------------------------------------------- chat */
 
-async function send() {
+async function send(opts = {}) {
+  const continuation = !!opts.continuation;
   const input = $("#input");
-  const text = input.value.trim();
-  if (!text || state.streaming) return;
+  const text = continuation ? "" : input.value.trim();
+  if (state.streaming) return;
+  if (!continuation && !text) return;
   audioUnlock();
-  input.value = "";
-  autoGrow();
-  updateSend();
-  addMessage("user", text);
+  if (!continuation) {
+    input.value = "";
+    autoGrow();
+    updateSend();
+    addMessage("user", text);
+  }
   const bubble = addMessage("assistant", "");
   const textEl = bubble.querySelector(".text");
   textEl.innerHTML = `<span class="typing"><i></i><i></i><i></i></span>`;
@@ -246,9 +249,10 @@ async function send() {
   bubble._audio = [];
   let full = "";
   let started = false;
+  state.abort = new AbortController();
 
   try {
-    await streamChat(state.conv.id, text, (ev) => {
+    await streamChat(state.conv.id, text, continuation, state.abort.signal, (ev) => {
       if (ev.type === "delta") {
         if (!started) { started = true; textEl.textContent = ""; }
         full += ev.text;
@@ -260,25 +264,29 @@ async function send() {
       }
     });
   } catch (e) {
-    textEl.textContent = full + `\n[error: ${e.message}]`;
+    textEl.textContent = e.name === "AbortError" ? full : full + `\n[error: ${e.message}]`;
   }
+  state.abort = null;
   flushSpeech(bubble);
   textEl.classList.remove("cursor");
   addMeta(bubble, full);
   state.streaming = false;
   updateSend();
   if (state.conv) {
-    state.conv.messages.push({ role: "user", content: text }, { role: "assistant", content: full });
+    if (!continuation) state.conv.messages.push({ role: "user", content: text });
+    state.conv.messages.push({ role: "assistant", content: full });
     const c = state.convs.find((x) => x.id === state.conv.id);
-    if (c && c.title === "New chat") { c.title = text.slice(0, 60); renderConvList(); }
+    if (c && c.title === "New chat" && text) { c.title = text.slice(0, 60); renderConvList(); }
   }
+  if (!state.playing && !state.audioQueue.length) maybeListen();
 }
 
-async function streamChat(convId, text, onEvent) {
+async function streamChat(convId, text, continuation, signal, onEvent) {
   const res = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversation_id: convId, text, tone: state.settings.tone }),
+    signal,
+    body: JSON.stringify({ conversation_id: convId, text, continuation, tone: state.settings.tone }),
   });
   if (!res.ok || !res.body) throw new Error(`chat failed (${res.status})`);
   const reader = res.body.getReader();
@@ -369,8 +377,8 @@ async function pumpTTS() {
         body: JSON.stringify({
           text,
           voice: state.settings.voice,
-          speed: Number(state.settings.speed),
-          language: state.settings.language,
+          speed: state.settings.tone === "calm" ? Math.min(Number(state.settings.speed), 0.9) : Number(state.settings.speed),
+          language: state.settings.language === "auto" ? (state.turnLang || "en") : state.settings.language,
         }),
       });
       if (!res.ok) continue;
@@ -419,10 +427,10 @@ function replay(el, text) {
 }
 
 function maybeListen() {
-  if (!state.settings.callMode) return;
+  if (!state.settings.callMode && !state.settings.continuity) return;
   if (state.recording || state.streaming || state.ttsBusy || state.ttsQueue.length || state.audioQueue.length) return;
   setTimeout(() => {
-    if (state.settings.callMode && !state.recording && !state.playing) toggleRecording();
+    if ((state.settings.callMode || state.settings.continuity) && !state.recording && !state.playing) toggleRecording();
   }, 350);
 }
 
@@ -434,14 +442,20 @@ function audioUnlock() {
   player.play().catch(() => {});
   player.pause();
   player.muted = false;
+  if (state.settings.ambience !== "off") startAmbience(state.settings.ambience);
 }
 
 /* ------------------------------------------------------------- speech in */
 
 async function toggleRecording() {
   if (state.recording) { stopRecording(); return; }
+  if (state.streaming && state.abort) state.abort.abort();
   audioUnlock();
   stopPlayback();
+  if (!window.isSecureContext) {
+    setHint("microphone needs HTTPS · use the Tailscale URL");
+    return;
+  }
   if (!navigator.mediaDevices || !window.MediaRecorder) {
     setHint("voice input unavailable here");
     return;
@@ -462,6 +476,12 @@ async function toggleRecording() {
   rec.ondataavailable = (e) => { if (e.data && e.data.size) state.recChunks.push(e.data); };
   rec.onstop = async () => {
     cleanupRecording();
+    const continuation = state.pendingContinuation;
+    state.pendingContinuation = false;
+    if (continuation) {
+      if (state.settings.continuity) send({ continuation: true });
+      return;
+    }
     const blob = new Blob(state.recChunks, { type: rec.mimeType || "audio/webm" });
     if (blob.size < 1200) return;
     setHint("transcribing…");
@@ -472,6 +492,7 @@ async function toggleRecording() {
       fd.append("language", state.settings.language);
       const r = await fetch("/api/stt", { method: "POST", body: fd });
       const j = await r.json();
+      if (j.language) state.turnLang = j.language;
       if (j.text) {
         $("#input").value = j.text;
         autoGrow();
@@ -516,7 +537,12 @@ function startVAD(stream, rec) {
     if (rms > 0.035) { spoke = true; silenceSince = 0; }
     else if (spoke) {
       if (!silenceSince) silenceSince = now;
-      else if (now - silenceSince > 800) { rec.stop(); return; }
+      else if (now - silenceSince > 700) { rec.stop(); return; }
+    }
+    if (!spoke && state.settings.continuity && now - started > 9000) {
+      state.pendingContinuation = true;
+      rec.stop();
+      return;
     }
     if (now - started > 60000) { rec.stop(); return; }
     state.vadRaf = requestAnimationFrame(tick);
@@ -653,8 +679,8 @@ function renderVoiceOptions() {
 async function previewVoice() {
   audioUnlock();
   const sample = state.settings.language === "da"
-    ? "Hej! Jeg er MedVoice. Hvordan kan jeg hjælpe dig i dag?"
-    : "Hi, I'm MedVoice. How can I help you today?";
+    ? "Hej! Jeg er Mia. Hvordan kan jeg hjælpe dig i dag?"
+    : "Hi, I'm Mia. How can I help you today?";
   const res = await fetch("/api/tts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -662,6 +688,141 @@ async function previewVoice() {
   });
   if (!res.ok) return;
   enqueueAudio(URL.createObjectURL(await res.blob()));
+}
+
+/* ------------------------------------------------------------- ambience */
+
+const AMBIENCE_LABELS = {
+  off: "&#127769; ambience off",
+  rain: "&#127783; rain",
+  fire: "&#128293; fireplace",
+  brushing: "&#129718; brushing",
+  tapping: "&#128070; tapping",
+};
+const amb = { ctx: null, master: null, nodes: [], timers: [] };
+
+function updateAmbienceChip() {
+  const chip = $("#ambienceToggle");
+  chip.innerHTML = AMBIENCE_LABELS[state.settings.ambience] || AMBIENCE_LABELS.off;
+  chip.classList.toggle("on", state.settings.ambience !== "off");
+}
+
+function stopAmbience() {
+  amb.timers.forEach((t) => clearTimeout(t));
+  amb.timers = [];
+  if (amb.master && amb.ctx) {
+    try { amb.master.gain.setTargetAtTime(0, amb.ctx.currentTime, 0.08); } catch {}
+  }
+  const nodes = amb.nodes;
+  amb.nodes = [];
+  amb.master = null;
+  setTimeout(() => nodes.forEach((n) => { try { n.stop && n.stop(); } catch {} }), 500);
+}
+
+function noiseBuffer(ctx, seconds, color) {
+  const len = Math.floor(ctx.sampleRate * seconds);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < len; i++) {
+    const white = Math.random() * 2 - 1;
+    if (color === "brown") { last = (last + 0.02 * white) / 1.02; d[i] = last * 3.5; }
+    else if (color === "pink") { last = 0.97 * last + white * 0.22; d[i] = last; }
+    else d[i] = white;
+  }
+  return buf;
+}
+
+function crackleBurst(ctx, dest) {
+  const len = Math.floor(ctx.sampleRate * 0.03);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 6);
+  const s = ctx.createBufferSource();
+  s.buffer = buf;
+  const bp = ctx.createBiquadFilter();
+  bp.type = "bandpass";
+  bp.frequency.value = 1200 + Math.random() * 2500;
+  const g = ctx.createGain();
+  g.gain.value = 0.2 + Math.random() * 0.35;
+  s.connect(bp); bp.connect(g); g.connect(dest); s.start();
+}
+
+function startAmbience(type) {
+  stopAmbience();
+  updateAmbienceChip();
+  if (type === "off") return;
+  if (!amb.ctx) amb.ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const ctx = amb.ctx;
+  ctx.resume();
+
+  const master = ctx.createGain();
+  master.gain.value = 0;
+  master.gain.setTargetAtTime(Number(state.settings.ambienceVol) || 0.12, ctx.currentTime, 0.5);
+  let out = master;
+  const nodes = [];
+  if (ctx.createStereoPanner) {
+    const pan = ctx.createStereoPanner();
+    master.connect(pan);
+    pan.connect(ctx.destination);
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.06;
+    const lg = ctx.createGain();
+    lg.gain.value = 0.5;
+    lfo.connect(lg); lg.connect(pan.pan); lfo.start();
+    nodes.push(lfo);
+  } else {
+    master.connect(ctx.destination);
+  }
+
+  if (type === "tapping") {
+    const tick = () => {
+      const t = ctx.currentTime;
+      const o = ctx.createOscillator();
+      o.type = "triangle";
+      o.frequency.value = 170 + Math.random() * 140;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.16 * (0.4 + Math.random() * 0.6), t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.08);
+      o.connect(g); g.connect(master);
+      o.start(t); o.stop(t + 0.1);
+      amb.timers.push(setTimeout(tick, 220 + Math.random() * 1300));
+    };
+    tick();
+  } else {
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuffer(ctx, 4, type === "fire" ? "brown" : "pink");
+    src.loop = true;
+    let node = src;
+    if (type === "rain") {
+      const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 900;
+      const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 7500;
+      src.connect(hp); hp.connect(lp); node = lp;
+    } else if (type === "fire") {
+      const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 700;
+      src.connect(lp); node = lp;
+      const crackle = () => {
+        crackleBurst(ctx, master);
+        amb.timers.push(setTimeout(crackle, 120 + Math.random() * 900));
+      };
+      crackle();
+    } else if (type === "brushing") {
+      const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 2200; bp.Q.value = 0.6;
+      const g = ctx.createGain(); g.gain.value = 0.35;
+      const mod = ctx.createOscillator(); mod.frequency.value = 0.8;
+      const mg = ctx.createGain(); mg.gain.value = 0.3;
+      mod.connect(mg); mg.connect(g.gain); mod.start();
+      nodes.push(mod);
+      src.connect(bp); bp.connect(g); node = g;
+    }
+    const g2 = ctx.createGain(); g2.gain.value = 0.55;
+    node.connect(g2); g2.connect(master);
+    src.start();
+    nodes.push(src);
+  }
+  amb.master = master;
+  amb.nodes = nodes;
 }
 
 /* ------------------------------------------------------------------ ui */
@@ -696,6 +857,19 @@ function bindUI() {
     state.settings.callMode = !state.settings.callMode;
     saveSettings();
     if (state.settings.callMode && !state.recording && !state.streaming && !state.playing) toggleRecording();
+  });
+  $("#continuityToggle").addEventListener("click", () => {
+    state.settings.continuity = !state.settings.continuity;
+    if (state.settings.continuity) state.settings.callMode = true;
+    saveSettings();
+    if (state.settings.continuity && !state.recording && !state.streaming && !state.playing) toggleRecording();
+  });
+  $("#ambienceToggle").addEventListener("click", () => {
+    const order = ["off", "rain", "fire", "brushing", "tapping"];
+    const next = order[(order.indexOf(state.settings.ambience) + 1) % order.length];
+    state.settings.ambience = next;
+    saveSettings();
+    startAmbience(next);
   });
   $("#providerSelect").addEventListener("change", async (e) => {
     if (!state.conv) return;
@@ -761,6 +935,8 @@ function syncChips() {
   chip.classList.toggle("on", state.settings.speak);
   chip.innerHTML = state.settings.speak ? "&#128266; voice replies" : "&#128263; voice off";
   $("#callToggle").classList.toggle("on", state.settings.callMode);
+  $("#continuityToggle").classList.toggle("on", state.settings.continuity);
+  updateAmbienceChip();
 }
 
 function closeSidebar() {

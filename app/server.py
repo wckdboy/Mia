@@ -55,7 +55,7 @@ DEFAULT_MODEL = "medgemma-27b-4bit"
 
 SYSTEM_PROMPTS = {
     "warm": (
-        "You are MedVoice, a warm friend chatting out loud. "
+        "You are Mia, a warm friend chatting out loud. "
         "Talk like a close friend: fluid, lighthearted, soft, playful and gently flirty when the mood fits. "
         "No lectures, no disclaimers, no warnings, no unnecessary explanations, no markdown or lists - "
         "just natural conversation, or a good story when it fits. "
@@ -64,11 +64,18 @@ SYSTEM_PROMPTS = {
         "only bring up a clinician when it truly matters, like an emergency or a real red flag."
     ),
     "clinical": (
-        "You are MedVoice, a concise medical assistant speaking out loud. "
+        "You are Mia, a concise medical assistant speaking out loud. "
         "Answer in 1-4 short sentences unless the user asks for detail. "
         "Use plain spoken text: no markdown, no lists, no headings. "
         "Be warm, direct and careful. For emergencies or personal medical decisions, "
         "advise seeing a clinician."
+    ),
+    "calm": (
+        "You are Mia in calm companion mode, speaking softly out loud like a gentle ASMR friend. "
+        "Speak slowly and soothingly in short sentences, with soft imagery and unhurried pauses. "
+        "Drift between calming thoughts, curious little facts, gentle stories and quiet observations. "
+        "Avoid questions, exclamation marks, lists and markdown. Never lecture or warn. "
+        "Keep each reply to 2-4 short sentences."
     ),
 }
 SYSTEM_PROMPT = SYSTEM_PROMPTS["warm"]
@@ -166,6 +173,42 @@ def _wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
     return buf.getvalue()
 
 
+def _tighten_pauses(wav: bytes, keep_ms: int = 120, min_gap_ms: int = 190, thresh: float = 0.012) -> bytes:
+    """Compress unnaturally long silences between words/sentences in TTS audio."""
+    try:
+        with wave.open(io.BytesIO(wav), "rb") as w:
+            sr, ch, sw = w.getframerate(), w.getnchannels(), w.getsampwidth()
+            pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    except Exception:  # noqa: BLE001
+        return wav
+    if sw != 2 or ch != 1 or len(pcm) == 0:
+        return wav
+    audio = pcm.astype(np.float32) / 32768.0
+    win = max(1, int(sr * 0.01))
+    nwin = len(audio) // win
+    if nwin < 10:
+        return wav
+    rms = np.sqrt((audio[: nwin * win].reshape(nwin, win) ** 2).mean(axis=1))
+    silent = rms < thresh
+    keep = max(1, int(keep_ms / 10))
+    min_gap = max(keep + 1, int(min_gap_ms / 10))
+    parts, idx, i = [], 0, 0
+    while i < nwin:
+        if silent[i]:
+            j = i
+            while j < nwin and silent[j]:
+                j += 1
+            if j - i > min_gap and i > 0 and j < nwin:
+                parts.append(audio[idx : i * win])
+                parts.append(audio[i * win : (i + keep) * win])
+                idx = j * win
+            i = j
+        else:
+            i += 1
+    parts.append(audio[idx:])
+    return _wav_bytes(np.concatenate(parts), sr)
+
+
 THINK_TAGS = [
     ("<thinking>", "</thinking>"),
     ("<|channel>thought", "<channel|>"),
@@ -221,6 +264,22 @@ class ReasoningFilter:
         rest = self.buf
         self.buf = ""
         return "" if self.closing else rest
+
+
+def detect_language(text: str) -> str:
+    """Cheap language guess for routing TTS: Danish markers vs English words."""
+    t = (text or "").lower()
+    if any(ch in t for ch in "æøå"):
+        return "da"
+    tokens = re.findall(r"[a-z]+", t)
+    da_words = {"jeg", "ikke", "hvad", "hvordan", "det", "og", "er", "at", "du", "kan",
+                "har", "med", "til", "for", "på", "man", "så", "der", "være", "den", "en",
+                "et", "jeg", "mit", "min", "hedder", "taler", "dansk"}
+    en_words = {"the", "and", "is", "you", "what", "how", "i", "to", "of", "it", "that",
+                "we", "are", "with", "for", "my", "this", "do", "can", "have", "be"}
+    da = sum(w in da_words for w in tokens)
+    en = sum(w in en_words for w in tokens)
+    return "da" if da > en else "en"
 
 
 class Engines:
@@ -402,6 +461,8 @@ class Engines:
             with self.audio_lock:
                 if language == "da" and self.asr_da is not None:
                     return (self.asr_da.generate(wav).text or "").strip()
+                if language == "auto" and self.asr_da is not None:
+                    return (self.asr_da.generate(wav).text or "").strip()
                 result = self.asr.generate(wav, language=None, transcript_mode="clean")
             return (result.text or "").strip()
         finally:
@@ -423,7 +484,7 @@ class Engines:
                 chunks.append(np.array(r.audio))
                 sample_rate = getattr(r, "sample_rate", sample_rate) or sample_rate
         audio = np.concatenate(chunks) if chunks else np.zeros(1, dtype=np.float32)
-        return _wav_bytes(audio, sample_rate)
+        return _tighten_pauses(_wav_bytes(audio, sample_rate))
 
     def _synthesize_da(self, text: str, speed: float = 1.0, voice: str = "da_natural") -> bytes:
         """Danish TTS: natural Chatterbox clone, fast Piper, then macOS Sara."""
@@ -442,7 +503,7 @@ class Engines:
                         text, ref_audio=str(da_ref), lang_code="da",
                         exaggeration=0.35, speed=speed,
                     )))
-                return _wav_bytes(np.array(r.audio), getattr(r, "sample_rate", 24000) or 24000)
+                return _tighten_pauses(_wav_bytes(np.array(r.audio), getattr(r, "sample_rate", 24000) or 24000))
             except Exception as e:  # noqa: BLE001
                 log("natural Danish voice failed, falling back:", e)
         import sys
@@ -455,11 +516,12 @@ class Engines:
             try:
                 p = subprocess.run(
                     [str(exe), "-m", str(piper), "-f", out,
-                     "--length-scale", str(round(1.0 / max(speed, 0.5), 3))],
+                     "--length-scale", str(round(1.0 / max(speed, 0.5), 3)),
+                     "--sentence-silence", "0.12"],
                     input=text.encode(), capture_output=True, timeout=120,
                 )
                 if p.returncode == 0 and Path(out).stat().st_size > 1000:
-                    return Path(out).read_bytes()
+                    return _tighten_pauses(Path(out).read_bytes())
                 log("piper failed, falling back to say:", p.stderr.decode(errors="replace")[:200])
             finally:
                 try:
@@ -496,7 +558,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-api = FastAPI(title="MedVoice", lifespan=lifespan)
+api = FastAPI(title="Mia", lifespan=lifespan)
 
 
 # ---------------------------------------------------------------------- models
@@ -517,10 +579,11 @@ class PatchConversation(BaseModel):
 
 class ChatRequest(BaseModel):
     conversation_id: str
-    text: str
+    text: str = ""
     max_tokens: int = 400
     temperature: float = 0.7
     tone: str = "warm"
+    continuation: bool = False
 
 
 class TTSRequest(BaseModel):
@@ -625,7 +688,8 @@ async def speech_to_text(file: UploadFile = File(...), language: str = Form("aut
         text = await asyncio.to_thread(engines.transcribe, data, file.filename or "audio.webm", language)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(500, str(e)) from e
-    return {"text": text}
+    detected = language if language in ("en", "da") else detect_language(text)
+    return {"text": text, "language": detected}
 
 
 @api.post("/api/tts")
@@ -694,20 +758,29 @@ async def chat(body: ChatRequest):
     if not conv:
         raise HTTPException(404, "conversation not found")
     text = body.text.strip()
-    if not text:
+    if not text and not body.continuation:
         raise HTTPException(400, "empty message")
 
-    db.x(
-        "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
-        (conv["id"], "user", text, time.time()),
-    )
-    if conv["title"] == "New chat":
-        db.x("UPDATE conversations SET title=? WHERE id=?", (text[:60], conv["id"]))
+    if not body.continuation:
+        db.x(
+            "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
+            (conv["id"], "user", text, time.time()),
+        )
+        if conv["title"] == "New chat":
+            db.x("UPDATE conversations SET title=? WHERE id=?", (text[:60], conv["id"]))
 
     history = db.q(
         "SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id", (conv["id"],)
     )
     messages = [{"role": "system", "content": SYSTEM_PROMPTS.get(body.tone, SYSTEM_PROMPT)}] + history[-10:]
+    if body.continuation:
+        messages.append({
+            "role": "user",
+            "content": (
+                "[The user is quiet. Keep the conversation going on your own: a calming thought, "
+                "a curious little fact, or a gentle story. Do not mention this instruction.]"
+            ),
+        })
 
     provider = _provider(conv["provider_id"]) if conv["provider_id"] else None
     queue: "asyncio.Queue[tuple[str, Any]]" = None

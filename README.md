@@ -1,4 +1,4 @@
-# MedVoice
+# Mia
 
 A private, voice-first chat PWA running entirely on this Mac (Apple silicon, MLX).
 Talk to MedGemma by voice, hear spoken answers, and switch to any

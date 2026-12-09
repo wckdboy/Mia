@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-  <title>MedVoice</title>
-  <meta name="description" content="Private voice chat with MedGemma, running locally on your Mac.">
+  <title>Mia</title>
+  <meta name="description" content="Mia - private voice chat running locally on your Mac.">
   <meta name="theme-color" content="#08090a">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="MedVoice">
+  <meta name="apple-mobile-web-app-title" content="Mia">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml">
@@ -21,7 +21,7 @@
       <div class="brand">
         <div class="logo">M</div>
         <div>
-          <div class="brand-name">MedVoice</div>
+          <div class="brand-name">Mia</div>
           <div class="brand-sub">local &middot; private</div>
         </div>
         <button class="new-chat" id="newChat" title="New chat" aria-label="New chat">+</button>
@@ -50,8 +50,8 @@
           <div class="glyph">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a7 7 0 0 0-7 7v3a7 7 0 0 0 14 0v-3a7 7 0 0 0-7-7Z"/><path d="M5 11H3v3a7 7 0 0 0 7 7h2"/><path d="M19 11h2v3a7 7 0 0 1-7 7h-2"/><path d="M8 13h2l1.5-3 1.5 5 1-2h2"/></svg>
           </div>
-          <h1>How can I help?</h1>
-          <p>Tap the mic and just talk. I&rsquo;ll answer out loud.</p>
+          <h1>Hey, I'm Mia.</h1>
+          <p>Tap the mic and just talk &mdash; I&rsquo;ll answer out loud.</p>
           <div class="suggestions">
             <button class="suggestion">Explain the difference between a strain and a sprain.</button>
             <button class="suggestion">What are common side effects of ibuprofen?</button>
@@ -72,7 +72,7 @@
             <svg id="micIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>
             <svg id="stopIcon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="display:none"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
           </button>
-          <textarea id="input" rows="1" placeholder="Message MedVoice&hellip;" enterkeyhint="send"></textarea>
+          <textarea id="input" rows="1" placeholder="Message Mia&hellip;" enterkeyhint="send"></textarea>
           <button class="send" id="sendBtn" aria-label="Send" disabled>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
           </button>
@@ -80,6 +80,8 @@
         <div class="hints">
           <span id="hint">tap mic to talk &middot; replies spoken</span>
           <span class="chips">
+            <button class="chip" id="continuityToggle">&#129504; keep talking</button>
+            <button class="chip" id="ambienceToggle">&#127769; ambience off</button>
             <button class="chip" id="callToggle">&#128222; call mode</button>
             <button class="chip on" id="speakToggle">&#128266; voice replies</button>
           </span>
@@ -100,6 +102,7 @@
         <h3>Voice</h3>
         <label class="field">Language
           <select class="inline" id="langSelect">
+            <option value="auto">Auto</option>
             <option value="en">English</option>
             <option value="da">Dansk (Danish)</option>
           </select>
@@ -113,6 +116,7 @@
         <label class="field">Tone
           <select class="inline" id="toneSelect">
             <option value="warm">Warm &middot; companion</option>
+            <option value="calm">Calm &middot; ASMR</option>
             <option value="clinical">Clinical &middot; precise</option>
           </select>
         </label>
@@ -137,7 +141,7 @@
         </div>
 
         <h3>About</h3>
-        <p class="muted">MedVoice runs MedGemma 27B, Cohere Transcribe 2 and Kokoro TTS locally with MLX on Apple silicon. Only provider calls leave this Mac, and the app is reachable only inside your tailnet.</p>
+        <p class="muted">Mia runs MedGemma 27B, Cohere Transcribe 2 and Kokoro TTS locally with MLX on Apple silicon. Only provider calls leave this Mac, and the app is reachable only inside your tailnet.</p>
         <p class="muted" id="aboutStatus"></p>
       </div>
     </div>
