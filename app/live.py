@@ -23,7 +23,15 @@ from text_utils import (
     clean_for_speech,
     detect_language,
 )
-from tools import TOOL_PROMPT, memory_context, run_tool
+from tools import (
+    BACKCHANNEL_PHRASES,
+    TOOL_PROMPT,
+    extract_memory_from_turn,
+    generate_smart_title,
+    memory_context,
+    run_tool,
+    time_of_day_context,
+)
 
 
 def window_history(history: list[dict], max_msgs: int = 24, drop_block: int = 8) -> list[dict]:
@@ -166,6 +174,7 @@ async def handle_live_socket(
 
         sys_text = system_prompts.get(tone, system_prompts["warm"])
         sys_text += " In live voice calls, reply in 1-2 brief, natural spoken sentences. Never write stage directions, asterisks, or parenthetical notes."
+        sys_text += time_of_day_context()
         sys_text += memory_context(db)
         if use_tools:
             sys_text += TOOL_PROMPT
@@ -179,7 +188,7 @@ async def handle_live_socket(
 
         provider_id = cfg.get("provider_id") or conv["provider_id"]
         provider = get_provider(provider_id) if provider_id else None
-        model_key = str(cfg.get("model") or conv["model"] or DEFAULT_MODEL)
+        model_key = str(cfg.get("model") or conv["model"] or engines.default_model_key())
 
         await send_json({"type": "turn_start", "turn_id": my_turn, "proactive": bool(proactive_reason)})
 
@@ -290,6 +299,11 @@ async def handle_live_socket(
                     call = run_round(pending, max_toks)
                     if not call or not use_tools or cancel_ev.is_set():
                         break
+                    tname = (call.get("tool") or call.get("name") or "").strip().lower()
+                    filler = BACKCHANNEL_PHRASES.get(tname)
+                    if filler and not chunks and not cancel_ev.is_set():
+                        # Speak instant cached micro-acknowledgment while tool runs
+                        tts_q.put(filler)
                     label, result, client_ev = run_tool(db, call)
                     push_out("status", label)
                     if client_ev:
@@ -404,6 +418,28 @@ async def handle_live_socket(
                 "e2e_ms": round(e2e_ms, 1),
                 "total_ms": round(total_ms, 1),
             })
+
+            # Zero-latency post-turn companion tasks: auto-memory & smart title
+            if not proactive_reason and user_text and reply:
+                was_new = conv["title"] == "New chat"
+
+                async def _post_turn():
+                    try:
+                        saved = await asyncio.to_thread(extract_memory_from_turn, db, engines, user_text)
+                        if saved:
+                            await send_json({"type": "memory_saved", "fact": saved})
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if was_new:
+                        try:
+                            smart = await asyncio.to_thread(generate_smart_title, engines, user_text, reply)
+                            if smart:
+                                db.x("UPDATE conversations SET title=? WHERE id=?", (smart, conv_id))
+                                await send_json({"type": "title_updated", "conversation_id": conv_id, "title": smart})
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                asyncio.create_task(_post_turn())
 
     try:
         while True:

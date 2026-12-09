@@ -36,6 +36,7 @@ from engines import (
     LOCAL_MODELS,
     MARVIS_PATH,
     Engines,
+    list_custom_voices,
     log,
 )
 from live import PROACTIVE_PROMPTS, handle_live_socket, window_history
@@ -46,7 +47,14 @@ from text_utils import (  # noqa: F401 (re-exported for tests)
     clean_for_speech,
     detect_language,
 )
-from tools import TOOL_PROMPT, memory_context, run_tool
+from tools import (
+    TOOL_PROMPT,
+    extract_memory_from_turn,
+    generate_smart_title,
+    memory_context,
+    run_tool,
+    time_of_day_context,
+)
 
 STATIC = BASE / "static"
 DB_PATH = BASE / "medvoice.db"
@@ -159,6 +167,8 @@ class DB:
             cols = [r["name"] for r in self.conn.execute("PRAGMA table_info(conversations)")]
             if "model" not in cols:
                 self.conn.execute("ALTER TABLE conversations ADD COLUMN model TEXT")
+            if "pinned" not in cols:
+                self.conn.execute("ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             self.conn.commit()
 
     def q(self, sql: str, params: tuple = ()) -> list[dict]:
@@ -217,6 +227,7 @@ class PatchConversation(BaseModel):
     provider_id: Optional[str] = None
     voice: Optional[str] = None
     model: Optional[str] = None
+    pinned: Optional[bool] = None
 
 
 class ChatRequest(BaseModel):
@@ -284,8 +295,9 @@ def health():
 
 @api.get("/api/models")
 def list_models():
+    default_key = engines.default_model_key()
     return [
-        {"key": key, "label": spec["label"], "available": spec["path"].exists()}
+        {"key": key, "label": spec["label"], "available": spec["path"].exists(), "default": key == default_key}
         for key, spec in LOCAL_MODELS.items()
     ]
 
@@ -311,6 +323,9 @@ def list_voices():
                 "tier": "sesame",
             },
         )
+    custom = list_custom_voices()
+    if custom:
+        en = custom + en
     if MARVIS_PATH.exists():
         en.append(
             {
@@ -333,7 +348,27 @@ def list_voices():
         {"id": "da_fast", "label": "Danish · fast (Piper)", "lang": "da", "tier": "instant"},
         {"id": "da_natural", "label": "Danish · natural clone (slower)", "lang": "da", "tier": "studio"},
     ]
-    return {"en": en, "da": da}
+    return {"en": en, "da": da, "custom": custom}
+
+
+@api.post("/api/voices/clone")
+async def clone_voice(file: UploadFile = File(...), name: str = Form("My Voice")):
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "empty voice sample")
+    try:
+        meta = await asyncio.to_thread(engines.save_custom_voice, name, data, file.filename or "sample.webm")
+        return meta
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, str(e)) from e
+
+
+@api.delete("/api/voices/custom/{vid}")
+def delete_custom_voice(vid: str):
+    engines.delete_custom_voice(vid)
+    return {"deleted": vid}
 
 
 @api.get("/api/metrics")
@@ -415,7 +450,7 @@ def search(q: str = ""):
 def list_conversations():
     return db.q(
         "SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count "
-        "FROM conversations c ORDER BY c.updated_at DESC"
+        "FROM conversations c ORDER BY c.pinned DESC, c.updated_at DESC"
     )
 
 
@@ -425,7 +460,7 @@ def create_conversation(body: NewConversation):
     now = time.time()
     db.x(
         "INSERT INTO conversations (id, title, provider_id, voice, model, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-        (cid, "New chat", body.provider_id, body.voice, body.model or DEFAULT_MODEL, now, now),
+        (cid, "New chat", body.provider_id, body.voice, body.model or engines.default_model_key(), now, now),
     )
     return db.one("SELECT * FROM conversations WHERE id=?", (cid,))
 
@@ -444,10 +479,13 @@ def get_conversation(cid: str):
 @api.patch("/api/conversations/{cid}")
 def patch_conversation(cid: str, body: PatchConversation):
     fields, values = [], []
-    for name in ("title", "provider_id", "voice", "model"):
+    for name in ("title", "provider_id", "voice", "model", "pinned"):
         if name in body.model_fields_set:
+            val = getattr(body, name)
+            if name == "pinned":
+                val = 1 if val else 0
             fields.append(f"{name}=?")
-            values.append(getattr(body, name))
+            values.append(val)
     if not fields:
         raise HTTPException(400, "nothing to update")
     values += [time.time(), cid]
@@ -566,6 +604,7 @@ async def chat(body: ChatRequest):
     if not text and not body.continuation and not body.regenerate:
         raise HTTPException(400, "empty message")
 
+    was_new = conv["title"] == "New chat"
     if body.regenerate:
         last = db.one(
             "SELECT id FROM messages WHERE conversation_id=? AND role='assistant' ORDER BY id DESC LIMIT 1",
@@ -579,15 +618,14 @@ async def chat(body: ChatRequest):
             "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?,?,?,?)",
             (conv["id"], "user", text, time.time()),
         )
-        if conv["title"] == "New chat":
+        if was_new:
             db.x("UPDATE conversations SET title=? WHERE id=?", (text[:60], conv["id"]))
 
     history = db.q(
         "SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id", (conv["id"],)
     )
     sys_prompt = SYSTEM_PROMPTS.get(body.tone, SYSTEM_PROMPT)
-    if body.voice == "sesame_turbo":
-        sys_prompt += " You may occasionally use [chuckle] or [sigh] naturally when it fits."
+    sys_prompt += time_of_day_context()
     sys_prompt += memory_context(db)
     if body.tools:
         sys_prompt += TOOL_PROMPT
@@ -630,7 +668,7 @@ async def chat(body: ChatRequest):
                 )
             else:
                 gen = engines.stream_local(
-                    model_key or conv["model"] or DEFAULT_MODEL,
+                    model_key or conv["model"] or engines.default_model_key(),
                     conv["id"],
                     pending_msgs,
                     max_tokens=max_tokens,
@@ -693,7 +731,7 @@ async def chat(body: ChatRequest):
                     "VALUES (?,?,?,?,?,?,?)",
                     (
                         conv["id"],
-                        provider["model"] if provider else (conv["model"] or DEFAULT_MODEL),
+                        provider["model"] if provider else (conv["model"] or engines.default_model_key()),
                         provider["name"] if provider else "local",
                         round(ttft_ms, 1),
                         round(total_ms, 1),
@@ -709,6 +747,21 @@ async def chat(body: ChatRequest):
                     (conv["id"], "assistant", reply, time.time()),
                 )
                 db.x("UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), conv["id"]))
+                if not body.continuation and text:
+                    # Fast post-turn memory extraction & smart title
+                    saved_mem = extract_memory_from_turn(db, engines, text)
+                    if saved_mem:
+                        loop.call_soon_threadsafe(
+                            queue.put_nowait, ("client_ev", {"type": "memory_saved", "fact": saved_mem})
+                        )
+                    if was_new:
+                        smart = generate_smart_title(engines, text, reply)
+                        if smart:
+                            db.x("UPDATE conversations SET title=? WHERE id=?", (smart, conv["id"]))
+                            loop.call_soon_threadsafe(
+                                queue.put_nowait,
+                                ("client_ev", {"type": "title_updated", "conversation_id": conv["id"], "title": smart}),
+                            )
             loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
 
     threading.Thread(target=worker, daemon=True).start()

@@ -13,7 +13,7 @@ from text_utils import (  # noqa: E402
     detect_language,
     normalize_messages,
 )
-from tools import _is_safe_url, tool_calculate  # noqa: E402
+from tools import BACKCHANNEL_PHRASES, _is_safe_url, should_extract_memory, time_of_day_context, tool_calculate  # noqa: E402
 
 passed = failed = 0
 
@@ -144,6 +144,13 @@ nm = normalize_messages([
 ])
 check("normalize: strict roles", [m["role"] for m in nm], ["system", "user", "assistant", "user"])
 check("normalize: merged assistant", nm[2]["content"], "Hey there!\n\nStill there?")
+
+# Companion helpers: memory heuristic, time-of-day context, backchanneling
+check("memory heuristic: personal EN", should_extract_memory("I live in Copenhagen and love espresso"), True)
+check("memory heuristic: personal DA", should_extract_memory("Jeg bor i Aarhus og elsker kaffe"), True)
+check("memory heuristic: generic question", should_extract_memory("What is the capital of France?"), False)
+check("time_of_day: non-empty", "Current local time:" in time_of_day_context(), True)
+check("backchannel: weather filler", bool(BACKCHANNEL_PHRASES.get("weather")), True)
 
 print(f"\npassed: {passed}  failed: {failed}")
 sys.exit(1 if failed else 0)

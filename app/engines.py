@@ -1,12 +1,14 @@
-"""Local MLX engines for Mia: LLM (MedGemma), ASR (Parakeet / Cohere), TTS (Kokoro / Sesame Turbo / Marvis / CSM / Danish)."""
+"""Local MLX engines for Mia: LLM (Qwen3 / MedGemma), ASR (Parakeet / Cohere), TTS (Kokoro / Sesame Turbo / Marvis / CSM / Custom Clone / Danish)."""
 
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
 import time
+import uuid
 import wave
 from collections import OrderedDict
 from pathlib import Path
@@ -23,7 +25,10 @@ from text_utils import normalize_messages
 BASE = Path(__file__).resolve().parent
 ROOT = BASE.parent
 MODELS = ROOT / "models"
+CUSTOM_VOICES_DIR = BASE / "voices" / "custom"
 
+QWEN3_4B_PATH = MODELS / "qwen3-4b-instruct-4bit"
+QWEN3_30B_PATH = MODELS / "qwen3-30b-a3b-4bit"
 MEDGEMMA_PATH = MODELS / "medgemma-27b-text-it-4bit"
 MEDGEMMA_4B_PATH = MODELS / "medgemma-1.5-4b-it-4bit"
 ASR_PATH = MODELS / "cohere-transcribe-2.0"
@@ -35,10 +40,28 @@ CSM_PATH = MODELS / "csm-1b"
 SESAME_PROMPT_WAV = CSM_PATH / "prompts/conversational_a.wav"
 
 LOCAL_MODELS = {
-    "medgemma-1.5-4b-4bit": {"label": "MedGemma 1.5 4B · 4-bit · fast", "path": MEDGEMMA_4B_PATH, "preload": True},
-    "medgemma-27b-4bit": {"label": "MedGemma 27B · 4-bit · deep", "path": MEDGEMMA_PATH, "preload": False},
+    "qwen3-4b-instruct-4bit": {
+        "label": "Qwen3 4B · ultra-fast companion",
+        "path": QWEN3_4B_PATH,
+        "preload": True,
+    },
+    "qwen3-30b-a3b-4bit": {
+        "label": "Qwen3 30B-A3B · MoE genius",
+        "path": QWEN3_30B_PATH,
+        "preload": False,
+    },
+    "medgemma-1.5-4b-4bit": {
+        "label": "MedGemma 1.5 4B · medical fast",
+        "path": MEDGEMMA_4B_PATH,
+        "preload": False,
+    },
+    "medgemma-27b-4bit": {
+        "label": "MedGemma 27B · medical deep",
+        "path": MEDGEMMA_PATH,
+        "preload": False,
+    },
 }
-DEFAULT_MODEL = "medgemma-1.5-4b-4bit"
+DEFAULT_MODEL = "qwen3-4b-instruct-4bit" if QWEN3_4B_PATH.exists() else "medgemma-1.5-4b-4bit"
 
 # Friendly voice aliases -> Kokoro voice blends (comma-separated blends averaged natively in Kokoro)
 KOKORO_VOICE_MAP = {
@@ -109,7 +132,6 @@ def _tighten_pauses_array(
 
 
 def _tighten_pauses(wav: bytes, keep_ms: int = 110, min_gap_ms: int = 180, thresh: float = 0.012) -> bytes:
-    """Compress unnaturally long silences between words/sentences in WAV bytes."""
     try:
         with wave.open(io.BytesIO(wav), "rb") as w:
             sr, ch, sw = w.getframerate(), w.getnchannels(), w.getsampwidth()
@@ -148,8 +170,6 @@ def _decode_to_float16k(audio_bytes: bytes, filename: str = "audio.webm") -> np.
         except Exception:  # noqa: BLE001
             pass
 
-    # Compressed format (webm/opus, m4a/mp4, ogg): pipe via ffmpeg without writing files when possible.
-    # MP4/M4A containers sometimes require seeking, so use a tiny temp file only for mp4/m4a.
     ext = Path(filename).suffix.lower()
     if ext in (".m4a", ".mp4", ".mov"):
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as f:
@@ -157,8 +177,10 @@ def _decode_to_float16k(audio_bytes: bytes, filename: str = "audio.webm") -> np.
             raw_path = f.name
         try:
             p = subprocess.run(
-                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", raw_path,
-                 "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", "pipe:1"],
+                [
+                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", raw_path,
+                    "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", "pipe:1",
+                ],
                 capture_output=True,
                 timeout=30,
             )
@@ -169,8 +191,10 @@ def _decode_to_float16k(audio_bytes: bytes, filename: str = "audio.webm") -> np.
                 pass
     else:
         p = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
-             "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", "pipe:1"],
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+                "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", "pipe:1",
+            ],
             input=audio_bytes,
             capture_output=True,
             timeout=30,
@@ -180,6 +204,28 @@ def _decode_to_float16k(audio_bytes: bytes, filename: str = "audio.webm") -> np.
     return np.frombuffer(p.stdout, dtype=np.int16).astype(np.float32) / 32768.0
 
 
+def list_custom_voices() -> list[dict]:
+    CUSTOM_VOICES_DIR.mkdir(parents=True, exist_ok=True)
+    out = []
+    for meta_path in sorted(CUSTOM_VOICES_DIR.glob("*.json")):
+        try:
+            meta = json.loads(meta_path.read_text())
+            wav_path = CUSTOM_VOICES_DIR / f"{meta['id']}.wav"
+            if wav_path.exists():
+                out.append({
+                    "id": f"custom:{meta['id']}",
+                    "raw_id": meta["id"],
+                    "name": meta["name"],
+                    "label": f"{meta['name']} · cloned (~145ms)",
+                    "lang": "en",
+                    "tier": "custom",
+                    "created_at": meta.get("created_at", 0),
+                })
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
 class Engines:
     def __init__(self):
         self.lms: dict[str, tuple] = {}
@@ -187,7 +233,9 @@ class Engines:
         self.asr = None          # Cohere Transcribe 2.0 (precision fallback)
         self.asr_fast = None     # Parakeet TDT 0.6B v3 (52ms multilingual EN+DA)
         self.tts = None          # Kokoro 82M (~60ms)
-        self.tts_turbo = None    # Chatterbox-Turbo 4-bit (144ms Sesame streaming)
+        self.tts_turbo = None    # Chatterbox-Turbo 4-bit (144ms Sesame & custom clone streaming)
+        self.tts_turbo_active_ref: Optional[str] = None
+        self.tts_turbo_conds: dict[str, object] = {}
         self.tts_marvis = None   # Marvis 250M 8-bit (447ms Sesame CSM streaming)
         self.tts_da = None       # Chatterbox multilingual v3 (Danish)
         self.csm = None          # Sesame CSM-1B (optional)
@@ -200,9 +248,16 @@ class Engines:
         self.max_cached_conversations = 6
         self.max_cache_tokens = 8192
 
+    def default_model_key(self) -> str:
+        if QWEN3_4B_PATH.exists():
+            return "qwen3-4b-instruct-4bit"
+        if MEDGEMMA_4B_PATH.exists():
+            return "medgemma-1.5-4b-4bit"
+        return DEFAULT_MODEL
+
     def get_lm(self, key: str):
-        if key not in LOCAL_MODELS:
-            key = DEFAULT_MODEL
+        if key not in LOCAL_MODELS or not LOCAL_MODELS[key]["path"].exists():
+            key = self.default_model_key()
         with self.lm_lock:
             if key not in self.lms:
                 from mlx_lm import load as load_lm
@@ -211,7 +266,6 @@ class Engines:
                 log(f"loading {LOCAL_MODELS[key]['label']} (MLX)...")
                 lm, tok = load_lm(str(LOCAL_MODELS[key]["path"]))
                 self.lms[key] = (lm, tok)
-                # Detect Gemma hidden-thought channel token (<unused94>) so 4B never wastes latency thinking
                 suppress = []
                 try:
                     ids = tok.encode("<unused94>", add_special_tokens=False)
@@ -223,17 +277,29 @@ class Engines:
                 log(f"  {key} ready in {time.time() - t:.1f}s (suppress={suppress})")
             return self.lms[key]
 
-    def _ensure_turbo(self):
+    def _ensure_turbo(self, ref_key: str = "sesame", ref_path: Optional[Path] = None):
         if self.tts_turbo is None and CHATTERBOX_TURBO_PATH.exists():
             from mlx_audio.tts.utils import load_model as load_tts
 
             t = time.time()
-            log("loading Chatterbox-Turbo 4-bit (Sesame fast voice)...")
+            log("loading Chatterbox-Turbo 4-bit (Sesame & custom clone voice)...")
             m = load_tts(str(CHATTERBOX_TURBO_PATH))
             if SESAME_PROMPT_WAV.exists():
                 m.prepare_conditionals(str(SESAME_PROMPT_WAV))
+                self.tts_turbo_conds["sesame"] = m.conds
+                self.tts_turbo_active_ref = "sesame"
             self.tts_turbo = m
             log(f"  Sesame Turbo voice ready in {time.time() - t:.1f}s")
+        if self.tts_turbo is None:
+            return None
+        if ref_key != self.tts_turbo_active_ref:
+            if ref_key in self.tts_turbo_conds:
+                self.tts_turbo.conds = self.tts_turbo_conds[ref_key]
+                self.tts_turbo_active_ref = ref_key
+            elif ref_path and ref_path.exists():
+                self.tts_turbo.prepare_conditionals(str(ref_path))
+                self.tts_turbo_conds[ref_key] = self.tts_turbo.conds
+                self.tts_turbo_active_ref = ref_key
         return self.tts_turbo
 
     def _ensure_marvis(self):
@@ -246,13 +312,51 @@ class Engines:
             log(f"  Marvis voice ready in {time.time() - t:.1f}s")
         return self.tts_marvis
 
+    def save_custom_voice(self, name: str, audio_bytes: bytes, filename: str = "sample.webm") -> dict:
+        clean_name = re.sub(r"[^\w\s\-æøåÆØÅ]", "", (name or "My Voice")).strip()[:36] or "Custom Voice"
+        arr = _decode_to_float16k(audio_bytes, filename)
+        if arr.size < 16000:  # < 1 second
+            raise ValueError("Voice sample must be at least 1 second long (5-12s recommended).")
+        # Cap at 18 seconds for clean fast conditioning
+        arr = arr[: 16000 * 18]
+        CUSTOM_VOICES_DIR.mkdir(parents=True, exist_ok=True)
+        vid = uuid.uuid4().hex[:10]
+        wav_path = CUSTOM_VOICES_DIR / f"{vid}.wav"
+        wav_path.write_bytes(_wav_bytes(arr, 16000))
+        meta = {"id": vid, "name": clean_name, "created_at": time.time()}
+        (CUSTOM_VOICES_DIR / f"{vid}.json").write_text(json.dumps(meta))
+        # Pre-compute conditionals if Chatterbox-Turbo is available
+        if CHATTERBOX_TURBO_PATH.exists():
+            with self.audio_lock:
+                self._ensure_turbo(ref_key=f"custom:{vid}", ref_path=wav_path)
+        return {
+            "id": f"custom:{vid}",
+            "raw_id": vid,
+            "name": clean_name,
+            "label": f"{clean_name} · cloned (~145ms)",
+            "lang": "en",
+            "tier": "custom",
+        }
+
+    def delete_custom_voice(self, vid: str):
+        vid = vid.removeprefix("custom:")
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{4,24}", vid):
+            return
+        for ext in (".wav", ".json"):
+            p = CUSTOM_VOICES_DIR / f"{vid}{ext}"
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        self.tts_turbo_conds.pop(f"custom:{vid}", None)
+        if self.tts_turbo_active_ref == f"custom:{vid}":
+            self.tts_turbo_active_ref = None
+
     # -- loading ------------------------------------------------------------
     def load(self):
         t0 = time.time()
-        # Only preload fast models so startup is quick and memory stays lean (~4 GB vs 22 GB).
-        for key, spec in LOCAL_MODELS.items():
-            if spec["path"].exists() and spec.get("preload", False):
-                self.get_lm(key)
+        default_key = self.default_model_key()
+        self.get_lm(default_key)
 
         from mlx_audio.stt import load as load_stt
 
@@ -281,7 +385,7 @@ class Engines:
             except Exception as e:  # noqa: BLE001
                 log("  Sesame Turbo preload failed:", e)
 
-        # Warm up fast path (LLM + Parakeet + Kokoro + Sesame Turbo) so turn #1 has zero Metal compile jitter
+        # Warm up fast path (Parakeet + Kokoro + Sesame Turbo + LLM)
         try:
             if self.asr_fast is not None:
                 with self.audio_lock:
@@ -302,7 +406,7 @@ class Engines:
 
         try:
             for _ in self.stream_local(
-                DEFAULT_MODEL,
+                default_key,
                 "__warmup__",
                 [{"role": "user", "content": "Hi"}],
                 max_tokens=3,
@@ -314,13 +418,56 @@ class Engines:
         except Exception as e:  # noqa: BLE001
             log("  LLM warmup failed:", e)
 
-        log(f"startup ready in {time.time() - t0:.1f}s")
+        log(f"startup ready in {time.time() - t0:.1f}s (default={default_key})")
 
     def evict_conversation(self, conv_id: str):
         suffix = f":{conv_id}"
         with self.lm_lock:
             for k in [k for k in self.caches if k.endswith(suffix) or k == conv_id]:
                 self.caches.pop(k, None)
+
+    def complete_short(self, messages: list[dict], max_tokens: int = 48, temperature: float = 0.2) -> str:
+        """Fast stateless completion on the default 4B model (for background titles & memory extraction)."""
+        from mlx_lm.generate import generate_step
+        from mlx_lm.sample_utils import make_sampler
+
+        key = self.default_model_key()
+        lm, tok = self.get_lm(key)
+        norm_msgs = normalize_messages(messages)
+        try:
+            ids = tok.apply_chat_template(
+                norm_msgs, add_generation_prompt=True, tokenize=True, enable_thinking=False
+            )
+        except Exception:  # noqa: BLE001
+            ids = tok.apply_chat_template(norm_msgs, add_generation_prompt=True, tokenize=True)
+        sampler = make_sampler(temp=temperature, top_p=0.9)
+        eos = set(tok.eos_token_ids)
+        suppress_ids = self.lm_suppress_ids.get(key, [])
+        logits_processors = None
+        if suppress_ids:
+            sup = suppress_ids
+
+            def _suppress(_tokens, logits):
+                for sid in sup:
+                    logits = logits.at[..., sid].add(-1e9)
+                return logits
+
+            logits_processors = [_suppress]
+
+        out: list[int] = []
+        with self.lm_lock:
+            for token, _ in generate_step(
+                mx.array(ids, mx.int32),
+                lm,
+                max_tokens=max_tokens,
+                sampler=sampler,
+                logits_processors=logits_processors,
+            ):
+                tid = int(token)
+                if tid in eos:
+                    break
+                out.append(tid)
+        return tok.decode(out).strip()
 
     # -- local LLM ----------------------------------------------------------
     def stream_local(
@@ -337,8 +484,8 @@ class Engines:
         from mlx_lm.sample_utils import make_logits_processors, make_sampler
         from mlx_lm.tokenizer_utils import NaiveStreamingDetokenizer
 
-        if model_key not in LOCAL_MODELS:
-            model_key = DEFAULT_MODEL
+        if model_key not in LOCAL_MODELS or not LOCAL_MODELS[model_key]["path"].exists():
+            model_key = self.default_model_key()
         lm, tok = self.get_lm(model_key)
         cache_key = f"{model_key}:{conv_id}"
         norm_msgs = normalize_messages(messages)
@@ -433,7 +580,7 @@ class Engines:
         }
         body = {
             "model": provider["model"],
-            "messages": messages,
+            "messages": normalize_messages(messages),
             "stream": True,
             "max_tokens": max_tokens,
         }
@@ -476,7 +623,6 @@ class Engines:
             with self.audio_lock:
                 res = self.asr_fast.generate(mx.array(arr))
             return (res.text or "").strip()
-        # Fallback to Cohere if Parakeet unavailable
         wav = _wav_bytes(arr, 16000)
         return self.transcribe(wav, "audio.wav", language=language, engine="cohere")
 
@@ -495,7 +641,6 @@ class Engines:
                 res = self.asr_fast.generate(mx.array(arr))
             return (res.text or "").strip()
 
-        # Cohere Transcribe 2.0 precision path
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
             f.write(_wav_bytes(arr, 16000))
             wav_path = f.name
@@ -523,6 +668,18 @@ class Engines:
         if not text:
             return
 
+        # 0. Check TTS cache for instant 0ms playback (great for backchanneling & repeated phrases!)
+        cache_key = (text[:1200], voice, round(float(speed), 2), language)
+        hit = self.tts_cache.get(cache_key)
+        if hit is not None:
+            self.tts_cache.move_to_end(cache_key)
+            try:
+                with wave.open(io.BytesIO(hit), "rb") as w:
+                    yield w.readframes(w.getnframes()), w.getframerate()
+                    return
+            except Exception:  # noqa: BLE001
+                pass
+
         # 1. Danish route
         if language == "da" or voice.startswith("da_"):
             wav = self._synthesize_da(text, speed, voice)
@@ -533,11 +690,19 @@ class Engines:
                 pass
             return
 
-        # 2. Sesame Turbo (Chatterbox-Turbo 4-bit streaming: ~144ms first audio!)
-        if voice == "sesame_turbo":
-            model = self._ensure_turbo()
-            if model is not None:
-                with self.audio_lock:
+        # 2. Custom cloned voice OR Sesame Turbo (Chatterbox-Turbo 4-bit streaming: ~144ms first audio!)
+        if voice == "sesame_turbo" or voice.startswith("custom:"):
+            ref_key = "sesame"
+            ref_path = SESAME_PROMPT_WAV
+            if voice.startswith("custom:"):
+                vid = voice.split(":", 1)[1]
+                cand = CUSTOM_VOICES_DIR / f"{vid}.wav"
+                if cand.exists():
+                    ref_key = voice
+                    ref_path = cand
+            with self.audio_lock:
+                model = self._ensure_turbo(ref_key=ref_key, ref_path=ref_path)
+                if model is not None:
                     for r in model.generate(text, stream=True, streaming_interval=0.45):
                         if cancel_event is not None and cancel_event.is_set():
                             return
@@ -545,7 +710,7 @@ class Engines:
                         sr = int(getattr(r, "sample_rate", 24000) or 24000)
                         if pcm:
                             yield pcm, sr
-                return
+            return
 
         # 3. Marvis 250M 8-bit (distilled Sesame CSM streaming: ~447ms first audio)
         if voice == "sesame_marvis":
@@ -569,7 +734,7 @@ class Engines:
                 yield pcm, sr
             return
 
-        # 5. Kokoro 82M (~60ms full clause, supports voice blends like mia_soft = af_heart,af_nicole)
+        # 5. Kokoro 82M (~60ms full clause, supports voice blends)
         kokoro_voice = KOKORO_VOICE_MAP.get(voice, voice)
         with self.audio_lock:
             for r in self.tts.generate(text, voice=kokoro_voice, speed=speed):
@@ -596,7 +761,7 @@ class Engines:
 
         if language == "da" or voice.startswith("da_"):
             wav = self._synthesize_da(text, speed, voice)
-        elif voice in SESAME_VOICES:
+        elif voice in SESAME_VOICES or voice.startswith("custom:"):
             chunks = []
             sr = 24000
             for pcm, rate in self.stream_tts_pcm(text, voice=voice, speed=speed, language=language):
@@ -621,12 +786,11 @@ class Engines:
             wav = _wav_bytes(_tighten_pauses_array(audio, sample_rate), sample_rate)
 
         self.tts_cache[key] = wav
-        while len(self.tts_cache) > 96:
+        while len(self.tts_cache) > 128:
             self.tts_cache.popitem(last=False)
         return wav
 
     def _stream_csm(self, text: str, cancel_event: Optional[threading.Event] = None) -> Iterator[tuple[bytes, int]]:
-        """Sesame CSM-1B conversational voice with streaming."""
         if self.csm is None:
             from mlx_audio.tts.utils import load_model as load_tts
 
@@ -658,7 +822,6 @@ class Engines:
                     yield pcm, sr
 
     def _synthesize_da(self, text: str, speed: float = 1.0, voice: str = "da_natural") -> bytes:
-        """Danish TTS: natural Chatterbox clone, fast Piper, then macOS Sara."""
         da_ref = BASE / "voices" / "da_ref.wav"
         if voice != "da_fast" and da_ref.exists():
             try:
@@ -681,10 +844,8 @@ class Engines:
                             )
                         )
                     )
-                return _wav_bytes(
-                    _tighten_pauses_array(np.array(r.audio), int(getattr(r, "sample_rate", 24000) or 24000)),
-                    int(getattr(r, "sample_rate", 24000) or 24000),
-                )
+                sr = int(getattr(r, "sample_rate", 24000) or 24000)
+                return _wav_bytes(_tighten_pauses_array(np.array(r.audio), sr), sr)
             except Exception as e:  # noqa: BLE001
                 log("natural Danish voice failed, falling back:", e)
         import sys

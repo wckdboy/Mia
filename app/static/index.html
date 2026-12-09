@@ -67,7 +67,13 @@
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M8 8v8M16 8v8M4 11v2M20 11v2"/></svg>
           </div>
           <h1>Hey, I'm Mia.</h1>
-          <p>Tap <b>Live</b> for instant full-duplex voice, or message me below.</p>
+          <p>Tap <b>Live</b> for instant full-duplex voice, or pick a vibe below.</p>
+          <div class="persona-pills" id="personaPills">
+            <button class="persona-pill on" data-tone="warm">Warm</button>
+            <button class="persona-pill" data-tone="grok">Grok</button>
+            <button class="persona-pill" data-tone="calm">Calm ASMR</button>
+            <button class="persona-pill" data-tone="clinical">Clinical</button>
+          </div>
           <div class="suggestions">
             <button class="suggestion" data-action="live">Start a live voice call &mdash; Mia speaks first</button>
             <button class="suggestion">What&rsquo;s the weather like in Copenhagen right now?</button>
@@ -114,9 +120,15 @@
       <div class="live-meta">
         <span class="live-dot" id="liveDot"></span>
         <span class="live-state" id="liveState">Connecting&hellip;</span>
-        <span class="live-latency" id="liveLatency" hidden></span>
+        <button class="live-latency" id="liveLatency" hidden title="Tap for stage breakdown"></button>
       </div>
       <div class="live-head-actions">
+        <select class="live-voice-pick" id="liveToneSelect" aria-label="Live personality">
+          <option value="warm">Warm</option>
+          <option value="grok">Grok</option>
+          <option value="calm">Calm</option>
+          <option value="clinical">Clinical</option>
+        </select>
         <select class="live-voice-pick" id="liveVoiceSelect" aria-label="Live voice"></select>
         <button class="icon-btn" id="liveCloseBtn" aria-label="End live call" title="Minimize &amp; end call">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -135,6 +147,15 @@
       </div>
     </div>
 
+    <!-- In-call text/URL composer & transcript drawer -->
+    <div class="live-drawer" id="liveDrawer" hidden>
+      <div class="live-drawer-log" id="liveDrawerLog"></div>
+      <div class="live-drawer-bar">
+        <input id="liveTextInput" placeholder="Send text or URL to Mia mid-call&hellip;" autocomplete="off">
+        <button id="liveTextSend" class="mini-btn" type="button">send</button>
+      </div>
+    </div>
+
     <div class="live-controls">
       <button class="live-ctrl" id="liveMuteBtn" aria-label="Mute microphone" title="Mute mic">
         <svg id="liveMicOn" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>
@@ -142,6 +163,7 @@
       </button>
       <button class="live-chip on" id="liveProactiveBtn" title="Mia greets first and keeps chitchatting during silence">proactive</button>
       <button class="live-chip" id="liveAmbBtn" title="Cycle soothing background ambience">ambience</button>
+      <button class="live-chip" id="liveDrawerBtn" title="Show transcript &amp; send text mid-call">chat</button>
       <button class="live-ctrl" id="liveSkipBtn" aria-label="Interrupt Mia" title="Interrupt Mia">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
       </button>
@@ -184,6 +206,17 @@
         <label class="field">Speak replies <span class="switch"><input type="checkbox" id="speakCheck" checked><i></i></span></label>
         <label class="field">Auto-send after voice <span class="switch"><input type="checkbox" id="autoSendCheck" checked><i></i></span></label>
         <label class="field">Proactive call chitchat <span class="switch"><input type="checkbox" id="proactiveCheck" checked><i></i></span></label>
+
+        <h3>Clone a Voice</h3>
+        <p class="muted">Record 6&ndash;12s or upload a clean voice clip to clone instantly with Chatterbox-Turbo (~145ms streaming).</p>
+        <div id="customVoiceList"></div>
+        <div class="clone-box">
+          <input id="cloneName" placeholder="Voice name (e.g. Late Night)" autocomplete="off">
+          <div class="clone-actions">
+            <button id="cloneRecBtn" class="mini-btn" type="button">record sample</button>
+            <label class="mini-btn file-btn">upload audio<input id="cloneFile" type="file" accept="audio/*" hidden></label>
+          </div>
+        </div>
 
         <h3>Long-Term Memory</h3>
         <p class="muted">Facts Mia remembers across all chats. Say &ldquo;remember that&hellip;&rdquo; or add one below.</p>

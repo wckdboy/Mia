@@ -84,7 +84,7 @@ async def main():
     pcm = load_pcm16(AUDIO)
     client = httpx.Client(timeout=30.0)
 
-    # 1. Verify Memory CRUD & PATCH regression fix
+    # 1. Verify Memory CRUD & Custom Voice Cloning CRUD
     mem = client.post(f"{HTTP_BASE}/api/memories", json={"fact": "User prefers espresso in the morning"}).json()
     assert mem["id"] > 0
     mems = client.get(f"{HTTP_BASE}/api/memories").json()
@@ -92,21 +92,35 @@ async def main():
     client.delete(f"{HTTP_BASE}/api/memories/{mem['id']}")
     print("  ok   memories CRUD")
 
-    # 2. Create test conversation
-    conv = client.post(f"{HTTP_BASE}/api/conversations", json={"model": "medgemma-1.5-4b-4bit"}).json()
+    with AUDIO.open("rb") as fh:
+        cloned = client.post(
+            f"{HTTP_BASE}/api/voices/clone",
+            files={"file": (AUDIO.name, fh, "audio/wav")},
+            data={"name": "Test Clone"},
+        ).json()
+    assert cloned["id"].startswith("custom:")
+    tts_r = client.post(f"{HTTP_BASE}/api/tts", json={"text": "Testing cloned voice.", "voice": cloned["id"], "language": "en"})
+    assert tts_r.status_code == 200 and len(tts_r.content) > 4000
+    client.delete(f"{HTTP_BASE}/api/voices/custom/{cloned['raw_id']}")
+    print("  ok   custom voice cloning + synthesis + delete")
+
+    # 2. Create test conversation (uses default Qwen3-4B ultra-fast!)
+    conv = client.post(f"{HTTP_BASE}/api/conversations", json={}).json()
     cid = conv["id"]
+    active_model = conv["model"]
+    print(f"  ..   active default model: {active_model}")
 
     try:
-        # Verify PATCH title preserves model
-        patched = client.patch(f"{HTTP_BASE}/api/conversations/{cid}", json={"title": "WS Live Bench"}).json()
-        assert patched["model"] == "medgemma-1.5-4b-4bit" and patched["title"] == "WS Live Bench"
-        print("  ok   patch conversation preserves untouched fields")
+        # Verify PATCH title + pinned preserves model
+        patched = client.patch(f"{HTTP_BASE}/api/conversations/{cid}", json={"title": "WS Live Bench", "pinned": True}).json()
+        assert patched["model"] == active_model and patched["title"] == "WS Live Bench" and patched["pinned"] == 1
+        print("  ok   patch conversation (title + pinned) preserves model")
 
         async with websockets.connect(f"{WS_BASE}/ws/live", max_size=8_000_000) as ws:
             # Configure for mia_soft (fast Kokoro blend)
             await ws.send(json.dumps({
                 "type": "config", "conversation_id": cid, "voice": "mia_soft",
-                "language": "en", "tone": "warm", "model": "medgemma-1.5-4b-4bit",
+                "language": "en", "tone": "warm", "model": active_model,
             }))
             ack = json.loads(await ws.recv())
             assert ack["type"] == "configured"

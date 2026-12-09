@@ -283,6 +283,106 @@ def memory_context(db, limit: int = 8) -> str:
     return f" Things you remember about the user: {facts}."
 
 
+def time_of_day_context() -> str:
+    now = datetime.now()
+    h = now.hour
+    if 5 <= h < 12:
+        part = "morning"
+    elif 12 <= h < 17:
+        part = "afternoon"
+    elif 17 <= h < 22:
+        part = "evening"
+    else:
+        part = "late night"
+    return f" Current local time: {now.strftime('%A')} {part} ({now.strftime('%H:%M')})."
+
+
+BACKCHANNEL_PHRASES = {
+    "web_search": "Let me check that real quick.",
+    "web_news": "Checking the latest on that.",
+    "weather": "One sec, checking the weather.",
+    "wiki": "Let me look that up.",
+    "web_fetch": "Reading through that now.",
+    "search_chats": "Let me check our past chats.",
+}
+
+_PERSONAL_RE = re.compile(
+    r"\b(?:i am|i'm|i live|i work|i love|i hate|i like|i prefer|my name|call me|"
+    r"my job|my dog|my cat|my partner|my wife|my husband|allergic|born in|"
+    r"jeg hedder|jeg bor|jeg arbejder|jeg elsker|jeg kan godt lide|min |mit )\b",
+    re.I,
+)
+
+
+def should_extract_memory(text: str) -> bool:
+    t = (text or "").strip()
+    if len(t) < 12 or len(t.split()) < 3:
+        return False
+    return bool(_PERSONAL_RE.search(t))
+
+
+def extract_memory_from_turn(db, engines, user_text: str) -> Optional[str]:
+    """Extract a single durable personal fact if the user shared one, else None."""
+    if not should_extract_memory(user_text):
+        return None
+    existing = [r["fact"] for r in db.q("SELECT fact FROM memories ORDER BY updated_at DESC LIMIT 12")]
+    existing_str = "; ".join(existing) if existing else "none"
+    msgs = [
+        {
+            "role": "system",
+            "content": (
+                "Extract ONE short, durable personal fact about the user from their message "
+                "(name, location, job, preference, hobby, pet, family, goal, allergy). "
+                "Write it in 4-12 words starting with 'User ...'. "
+                "If there is NO durable personal fact or it duplicates an existing memory, reply ONLY: NONE"
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"Existing memories: {existing_str}\nUser message: {user_text[:300]}",
+        },
+    ]
+    try:
+        raw = engines.complete_short(msgs, max_tokens=28, temperature=0.1)
+    except Exception:  # noqa: BLE001
+        return None
+    line = (raw.splitlines()[0] if raw else "").strip().strip('"\'•- ')
+    if not line or line.upper().startswith("NONE") or len(line) < 6 or len(line) > 140:
+        return None
+    if any(line.lower() == e.lower() for e in existing):
+        return None
+    tool_remember(db, line, category="auto")
+    return line
+
+
+def generate_smart_title(engines, user_text: str, assistant_text: str = "") -> Optional[str]:
+    """Generate a crisp 2-5 word title for a conversation."""
+    u = (user_text or "").strip()
+    if not u:
+        return None
+    msgs = [
+        {
+            "role": "system",
+            "content": (
+                "Generate a crisp 2-5 word conversation title in the same language as the user. "
+                "No quotes, no punctuation at the end, no markdown. Reply with ONLY the title."
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"User: {u[:200]}\nAssistant: {(assistant_text or '')[:160]}",
+        },
+    ]
+    try:
+        raw = engines.complete_short(msgs, max_tokens=16, temperature=0.3)
+    except Exception:  # noqa: BLE001
+        return None
+    title = (raw.splitlines()[0] if raw else "").strip().strip('"\'.,:;!?*# ')
+    if not title or len(title) < 2:
+        return None
+    return title[:56]
+
+
 def run_tool(db, call: dict) -> tuple[str, str, Optional[dict[str, Any]]]:
     """Execute a Mia tool call. Returns (status_label, result_text, optional_client_event)."""
     name = (call.get("tool") or call.get("name") or "").strip().lower()
