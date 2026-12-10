@@ -162,6 +162,98 @@ async function checkHealth() {
   }
 }
 
+
+/* ------------------------------------------------------------- voice lab */
+
+const VOICE_SAMPLE = "Hey, I've been thinking about you. How was your day, really?";
+const voicePreview = { ctx: null, node: null, id: null };
+
+async function renderVoiceLab() {
+  const box = $("#voiceLab");
+  if (!box) return;
+  try {
+    const data = await api("/api/voices");
+    const list = (data.en || []).concat(data.custom || []);
+    const lang = state.settings.language === "da" ? (data.da || []) : [];
+    const rows = lang.concat(list);
+    box.innerHTML = "";
+    for (const v of rows) {
+      const row = document.createElement("div");
+      row.className = "voice-row-item" + (v.id === state.settings.voice ? " active" : "");
+      row.dataset.voice = v.id;
+      row.innerHTML = `<span class="vname">${escapeHtml(v.label || v.id)}</span>
+        <span class="vtier">${escapeHtml(v.tier || "")}</span>
+        <button class="prev">play</button>
+        <button class="use">${v.id === state.settings.voice ? "in use" : "use"}</button>`;
+      row.querySelector(".prev").addEventListener("click", () => previewVoiceId(v.id, row));
+      row.querySelector(".use").addEventListener("click", () => {
+        state.settings.voice = v.id;
+        saveSettings();
+        renderVoiceLab();
+        toast(`Voice: ${v.label || v.id}`);
+        if (live.active) sendLiveConfig();
+      });
+      box.appendChild(row);
+    }
+  } catch (e) {
+    box.innerHTML = `<p class="muted">Voice list unavailable.</p>`;
+  }
+}
+
+async function previewVoiceId(id, row) {
+  voicePreview.id = id;
+  $$(".voice-row-item").forEach((r) => r.classList.remove("playing"));
+  if (row) row.classList.add("playing");
+  try {
+    const res = await fetch("/api/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: VOICE_SAMPLE, voice: id, speed: Number(state.settings.speed) || 1 }),
+    });
+    if (!res.ok) return;
+    const buf = await res.arrayBuffer();
+    if (!voicePreview.ctx) voicePreview.ctx = new AudioContext();
+    const ctx = voicePreview.ctx;
+    ctx.resume();
+    if (voicePreview.node) { try { voicePreview.node.stop(); } catch {} }
+    const audio = await ctx.decodeAudioData(buf);
+    const src = ctx.createBufferSource();
+    src.buffer = audio;
+    src.connect(ctx.destination);
+    src.onended = () => { if (row) row.classList.remove("playing"); };
+    voicePreview.node = src;
+    src.start();
+  } catch {}
+}
+
+/* ------------------------------------------------------ podcast waveform */
+
+async function drawPodcastWave(url) {
+  const canvas = $("#podcastWave");
+  if (!canvas) return;
+  try {
+    const buf = await (await fetch(url)).arrayBuffer();
+    if (!voicePreview.ctx) voicePreview.ctx = new AudioContext();
+    const audio = await voicePreview.ctx.decodeAudioData(buf.slice(0));
+    const data = audio.getChannelData(0);
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = canvas.clientWidth * dpr;
+    canvas.height = 54 * dpr;
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width, h = canvas.height, bars = 140;
+    const step = Math.floor(data.length / bars);
+    ctx.clearRect(0, 0, w, h);
+    for (let i = 0; i < bars; i++) {
+      let peak = 0;
+      for (let j = 0; j < step; j += 64) peak = Math.max(peak, Math.abs(data[i * step + j] || 0));
+      const bh = Math.max(2 * dpr, Math.min(1, peak * 2.2) * h);
+      ctx.fillStyle = "rgba(237,237,237,0.55)";
+      ctx.fillRect(i * (w / bars), (h - bh) / 2, (w / bars) * 0.55, bh);
+    }
+    canvas._peaks = true;
+  } catch {}
+}
+
 /* -------------------------------------------------------- conversations */
 
 async function loadConversations() {
@@ -2625,6 +2717,7 @@ async function generatePodcast() {
     const audio = $("#podcastAudio");
     audio.src = data.audio_url;
     $("#podcastPlayer").hidden = false;
+    drawPodcastWave(data.audio_url);
     $("#podcastScript").innerHTML = data.turns
       .map((t) => `<div class="podcast-turn"><b>Host ${t.speaker}</b>${escapeHtml(t.text)}</div>`)
       .join("");

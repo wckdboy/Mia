@@ -775,3 +775,24 @@ body.mode-sleep .msg .text { line-height: 1.8; }
 @media (prefers-reduced-motion: reduce) {
   .mode-pill, .primary-btn { transition: none; }
 }
+
+/* -------------------------------------------------------------- voice lab */
+
+.voice-lab { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 4px; }
+.voice-row-item {
+  display: flex; align-items: center; gap: 10px;
+  border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px;
+  background: var(--panel);
+}
+.voice-row-item.active { border-color: var(--line-strong); background: var(--panel-2); }
+.voice-row-item .vname { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-row-item .vtier { font-size: 10px; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
+.voice-row-item button {
+  border: 1px solid var(--line); background: transparent; color: var(--muted);
+  border-radius: 9px; padding: 6px 10px; font-size: 11px; min-height: 30px;
+}
+.voice-row-item button:hover { color: var(--text); border-color: var(--line-strong); }
+.voice-row-item button.use { color: var(--text); }
+.voice-row-item.playing { border-color: var(--text); }
+
+.podcast-wave { width: 100%; height: 54px; display: block; }
