@@ -168,7 +168,8 @@ def main() -> int:
             total = 0
         ext = ".flac" if args.flac else ".wav"
         add(tar, f"{r['id']}{ext}", data)
-        add(tar, f"{r['id']}.txt", (r.get("text") or "").encode())
+        add(tar, f"{r['id']}.txt",
+            (r.get("text_tagged") or r.get("text") or "").encode())
         add(tar, f"{r['id']}.json", json.dumps(r, ensure_ascii=False).encode())
         cur["clips"] += 1
         cur["_secs"] += float(r.get("duration_s") or 0)
@@ -200,7 +201,9 @@ def main() -> int:
         "bytes": payload,
         "references": refs,
         "splits": meta.get("split"),
-        "note": "sample = <id>.wav + <id>.txt + <id>.json; split comes from row['split']",
+        "tagged_clips": sum(1 for r in rows if r.get("tags")),
+        "note": "sample = <id>.wav + <id>.txt + <id>.json; txt is text_tagged, "
+                "json carries tags/nonverbal and the split comes from row['split']",
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (out / "README.md").write_text(
@@ -208,8 +211,10 @@ def main() -> int:
         f"{manifest['clips']} clips / {manifest['minutes']} min in "
         f"{len(shards)} WebDataset shards ({payload/1e6:.0f} MB).\n\n"
         "Each sample is `<id>.wav` + `<id>.txt` + `<id>.json`; the JSON carries\n"
-        "the transcript, pitch/pace measurements, speaker and `split`. Validation\n"
-        "splits by source episode, so it never leaks into training.\n\n"
+        "the transcript, pitch/pace measurements, speaker and `split`. `.txt` is\n"
+        "the tagged transcript (`text_tagged`: `[laugh]`, `[sigh]`, `[breath]`,\n"
+        "`[pause]`, `[filler]`), and the JSON keeps the timed `nonverbal` events.\n"
+        "Validation splits by source episode, so it never leaks into training.\n\n"
         "```bash\n"
         "rclone copy data/packed r2:mia/dataset/packed --checksum --progress\n"
         "rclone check data/packed r2:mia/dataset/packed --checksum\n"

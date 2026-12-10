@@ -197,6 +197,10 @@ def main() -> int:
     ap.add_argument("--asr", default="models/parakeet-tdt-0.6b-v3")
     ap.add_argument("--no-asr", action="store_true")
     ap.add_argument("--no-normalise", action="store_true")
+    ap.add_argument("--no-tags", action="store_true",
+                    help="skip non-verbal tagging ([laugh], [breath], ...)")
+    ap.add_argument("--no-breath", action="store_true",
+                    help="tag pauses but never guess [breath]")
     ap.add_argument("--force", action="store_true", help="rebuild an existing output dir")
     args = ap.parse_args()
 
@@ -317,6 +321,7 @@ def main() -> int:
             "words_per_second": round(float(np.median([r["words_per_second"] for r in rows
                                                        if r["words_per_second"]])), 2),
             "rms_dbfs": round(float(np.median([r["rms_dbfs"] for r in rows])), 1),
+            "tagged_clips": sum(1 for r in rows if r.get("tags")),
         }
         speaker_rows.append({
             "name": person,
@@ -331,6 +336,16 @@ def main() -> int:
         })
         print(f"  {person:10s} {len(rows):4d} clips  {durs/60:5.1f} min  "
               f"f0={agg['f0_median_hz']:.0f}Hz  {agg['words_per_second']:.1f} wps")
+
+    tags_summary = None
+    if not args.no_tags and all_rows:
+        import nonverbal as NV
+        print("  tagging non-verbal events (AST + pauses + fillers)", flush=True)
+        tagger = NV.AudioSetTagger(cache_dir=out.parent / "nonverbal_cache")
+        tags_summary = NV.apply(all_rows, out, Path("data/waveform"), tagger,
+                                do_breath=not args.no_breath)
+        print(f"  {tags_summary['clips_with_tags']}/{len(all_rows)} clips tagged: "
+              f"{tags_summary['counts']}")
 
     with (out / "all.jsonl").open("w") as f:
         for r in all_rows:
@@ -355,6 +370,7 @@ def main() -> int:
         "quality": {"clean_clips": sum(1 for r in all_rows if r["clean"]),
                     "rule": "quality >= 0.62, duration >= 3 s, cluster similarity >= 0.55"},
         "speakers": speaker_rows,
+        "nonverbal": tags_summary,
         "clip_fields": list(all_rows[0].keys()) if all_rows else [],
     }
     (out / "dataset.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -395,6 +411,25 @@ Each metadata line contains: `id`, `speaker`, `audio`, duration, pitch
 `cluster_similarity`, and `split` (`train` / `val`, split by source episode so
 validation never leaks).
 
+## Non-verbal tags
+
+Every row also carries `tags`, timed `nonverbal` events and a `text_tagged`
+transcript:
+
+```
+"tags":        ["laugh", "pause"]
+"nonverbal":   [{"tag": "laugh", "start": 1.75, "end": 4.38, "score": 0.18}]
+"text_tagged": "And of course I'm halfway across the bridge [laugh] ..."
+```
+
+`[laugh]`, `[sigh]`, `[cough]`, `[gasp]` and `[sneeze]` come from AudioSet
+(AST) run over 10 s windows of the source episode, intersected across
+consecutive hits and projected onto the clips; `[pause]` / `[breath]` come
+from gaps between transcribed sentences (a low-periodicity, low-brightness run
+inside a pause is tagged `[breath]`); `[filler]` marks `um` / `uh` / `hmm`.
+Train on `text_tagged` so the model learns the sounds instead of never seeing
+them. Filter on `nonverbal[].score` if you want only high-confidence events.
+
 ## Using it
 
 Train on `train.jsonl` (or `clean.jsonl` for the highest-quality subset) and
@@ -404,7 +439,7 @@ and measurements, so a loader is three lines:
 ```python
 import json
 rows = [json.loads(l) for l in open("dataset/clean.jsonl")]
-# audio: dataset/<speaker>/<file>  text: row["text"]
+# audio: dataset/<speaker>/<file>  text: row["text_tagged"]
 ```
 
 Recommended filters by goal:
@@ -422,7 +457,7 @@ Recommended filters by goal:
 `quality` blends speaker consistency, clean turn boundaries, pace and duration;
 `clean` is `quality >= 0.62` with a 3 s minimum and similarity >= 0.55.
 
-- **Chatterbox / CSM finetuning:** train on `audio` + `text`; keep
+- **Chatterbox / CSM finetuning:** train on `audio` + `text_tagged`; keep
   `reference.wav` as the conditioning prompt. Filter
   `cluster_similarity > 0.6` and `silence_ratio < 0.35` for the cleanest set.
 - **Generic TTS / voice conversion:** use all clips, split as given.

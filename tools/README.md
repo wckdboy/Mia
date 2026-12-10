@@ -191,6 +191,41 @@ PCM16, and every voice's nearest centroid is itself (5/5; off-diagonal <= 0.52).
 Voices belong to the people who speak them; publishing a synthetic voice is a
 likeness right. The model was trained locally and the dataset stays in `data/`.
 
+## Non-verbal tags
+
+A model that never sees a laugh will never produce one. `build_dataset.py` runs
+`nonverbal.py` over every clip and adds three fields to each row:
+
+```
+"tags":        ["laugh", "pause"]
+"nonverbal":   [{"tag": "laugh", "start": 1.75, "end": 4.38, "score": 0.18}]
+"text_tagged": "And of course I'm halfway across the bridge [laugh] ..."
+```
+
+| tag | how it is found |
+|---|---|
+| `[laugh]` `[sigh]` `[cough]` `[gasp]` `[sneeze]` | AudioSet AST over 10 s windows of the source episode; consecutive hits are intersected to a tight span, then projected onto clips by overlap. |
+| `[pause]` | gap >= 0.35 s between transcribed sentences. |
+| `[breath]` | inside such a gap: an aperiodic (periodicity < 0.45), low-brightness (< 2.2 kHz) run of 0.12-1.2 s. |
+| `[filler]` | `um`, `uh`, `erm`, `hmm`, ... in the transcript. |
+
+`text_tagged` is plain text, so it survives any tokenizer. Train on it (and on
+`nonverbal` for timing) instead of `text`. AST results are cached per episode
+in `data/nonverbal_cache/`, so re-tagging after a rebuild is cheap; `--no-ast`,
+`--no-breath` and `--no-tags` trade recall for speed.
+
+```bash
+# tag an existing corpus in place (keeps all.untagged.jsonl as a backup)
+.venv/bin/python tools/nonverbal.py --dataset data/dataset
+
+# fresh dataset with tags, or without them
+.venv/bin/python tools/build_dataset.py --speakers data/hosts --out data/dataset
+.venv/bin/python tools/build_dataset.py --speakers data/hosts --out data/dataset --no-tags
+```
+
+`pack_dataset.py` writes `text_tagged` into `<id>.txt` and keeps the timed
+`nonverbal` events in `<id>.json`.
+
 ## Keeping it cheap: archive, pack, push
 
 The raw-WAV stage is the only part that gets big (388 episodes ≈ 108 GB), and
