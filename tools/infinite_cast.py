@@ -32,8 +32,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import diarize as D  # noqa: E402
 
 BASE = os.environ.get("MIA_BASE", "http://127.0.0.1:8899")
-PREVIEW_LINE = ("Okay, so here is the thing I keep coming back to: it finally feels "
-                "instant, and that changes how the whole day goes.")
+PREVIEW_LINE = ("Okay, so here is the thing I keep coming back to. It finally feels "
+                "instant — not fast, instant — and that quietly changes the whole day. "
+                "You stop bracing. You just... ask.")
 
 
 def vibe_for(f0: float) -> str:
@@ -108,6 +109,12 @@ def main() -> int:
     ap.add_argument("--style", default="waveform")
     ap.add_argument("--no-preview", action="store_true", help="skip one-line voice previews")
     ap.add_argument("--force", action="store_true", help="re-clone even if the name exists")
+    ap.add_argument("--engine", choices=("multi", "turbo"), default="multi",
+                    help="multi = full-precision Chatterbox (podcast), turbo = 4-bit fast")
+    ap.add_argument("--exaggeration", type=float, default=0.5,
+                    help="default emotion / intonation strength (multi engine)")
+    ap.add_argument("--emotion", action="append", default=[],
+                    help='per-host override: --emotion "Andrew=0.4"')
     ap.add_argument("--base", default=BASE)
     args = ap.parse_args()
     BASE = args.base.rstrip("/")
@@ -131,6 +138,14 @@ def main() -> int:
         k, _, v = spec.partition("=")
         if k.strip() and v.strip():
             vibes[k.strip()] = v.strip()
+
+    emotion = {}
+    for spec in args.emotion:
+        k, _, v = spec.partition("=")
+        try:
+            emotion[k.strip()] = max(0.0, min(1.0, float(v)))
+        except ValueError:
+            pass
 
     explicit = {}
     for part in filter(None, (p.strip() for p in args.map.split(","))):
@@ -194,6 +209,8 @@ def main() -> int:
             "seconds": spk.get("seconds", 0),
             "purity": spk.get("purity", 0),
             "vibe": vibes.get(name) or vibe_for(float(spk.get("f0") or 0)),
+            "engine": args.engine,
+            "exaggeration": emotion.get(name, args.exaggeration),
         })
 
     if len(hosts) < 2:
@@ -213,7 +230,10 @@ def main() -> int:
     if not args.no_preview:
         print("\nclone fidelity (median f0: source reference vs synthesized clone):")
         for h in hosts:
-            r = httpx.post(f"{BASE}/api/tts", json={"text": PREVIEW_LINE, "voice": h["voice"]},
+            r = httpx.post(f"{BASE}/api/tts",
+                           json={"text": PREVIEW_LINE, "voice": h["voice"],
+                                 "engine": args.engine,
+                                 "exaggeration": h.get("exaggeration", args.exaggeration)},
                            timeout=300)
             if r.status_code != 200:
                 print(f"  {h['name']}: preview failed {r.status_code}")

@@ -255,6 +255,10 @@ class TTSRequest(BaseModel):
     voice: str = "mia_soft"
     speed: float = 1.0
     language: str = "en"
+    engine: str = "turbo"          # turbo (live) | multi (podcast quality)
+    exaggeration: float = 0.5
+    cfg_weight: float = 0.5
+    temperature: float = 0.7
 
 
 class NewProvider(BaseModel):
@@ -434,6 +438,7 @@ class PodcastReq(BaseModel):
     cast: str = "duo"
     voice_a: str = ""
     voice_b: str = ""
+    turns: int = 0          # 0 = cast-appropriate default
 
 
 @api.get("/api/modes")
@@ -484,17 +489,23 @@ async def make_podcast(body: PodcastReq):
     casts = modes.all_casts()
     cast = body.cast if body.cast in casts else "duo"
     hosts = modes.cast_hosts(cast)
-    # per-host voice + pace, so a cast can carry each speaker's cadence
-    by_name = {h["name"]: (h["voice"], float(h.get("speed") or 1.0)) for h in hosts}
+    # per-host voice, pace and expressiveness, so a cast carries each
+    # speaker's own cadence instead of a single flat delivery
+    def host_style(h: dict) -> tuple[str, float, str, float]:
+        return (h["voice"], float(h.get("speed") or 1.0),
+                str(h.get("engine") or "multi"), float(h.get("exaggeration") or 0.5))
+
+    by_name = {h["name"]: host_style(h) for h in hosts}
     if cast == "duo":
-        if body.voice_a:
-            by_name[hosts[0]["name"]] = (body.voice_a, by_name[hosts[0]["name"]][1])
-        if body.voice_b:
-            by_name[hosts[1]["name"]] = (body.voice_b, by_name[hosts[1]["name"]][1])
+        for i, v in enumerate((body.voice_a, body.voice_b)):
+            if v:
+                cur = by_name[hosts[i]["name"]]
+                by_name[hosts[i]["name"]] = (v, cur[1], cur[2], cur[3])
 
     def render():
         msgs = [
-            {"role": "system", "content": modes.podcast_system_prompt(style, topic, hosts)},
+            {"role": "system", "content": modes.podcast_system_prompt(style, topic, hosts,
+                                                                      turns=body.turns)},
             {"role": "user", "content": f"Write the episode about: {topic}"},
         ]
         script = "".join(engines.stream_local(
@@ -504,12 +515,16 @@ async def make_podcast(body: PodcastReq):
         if not turns:
             return None
         from text_utils import clean_for_speech as _clean
-        wavs = []
+        wavs, gaps, prev = [], [], None
         for t in turns:
-            voice, speed = by_name.get(t["speaker"], (hosts[0]["voice"], 1.0))
+            voice, speed, engine, exag = by_name.get(t["speaker"], host_style(hosts[0]))
             wavs.append(engines.synthesize(_clean(t["text"], keep_paralinguistic=True),
-                                            voice, speed=speed))
-        return turns, modes.stitch(wavs)
+                                            voice, speed=speed, engine=engine,
+                                            exaggeration=exag))
+            if prev is not None:
+                gaps.append(modes.turn_gap(prev["text"], t["text"], len(gaps)))
+            prev = t
+        return turns, modes.stitch(wavs, gap_ms=gaps)
 
     result = await asyncio.to_thread(render)
     if not result:
@@ -846,7 +861,10 @@ async def text_to_speech(body: TTSRequest):
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "empty text")
-    wav = await asyncio.to_thread(engines.synthesize, text[:1200], body.voice, body.speed, body.language)
+    wav = await asyncio.to_thread(
+        engines.synthesize, text[:1200], body.voice, body.speed, body.language,
+        body.engine, body.exaggeration, body.cfg_weight, body.temperature,
+    )
     return Response(content=wav, media_type="audio/wav")
 
 

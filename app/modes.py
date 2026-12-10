@@ -152,7 +152,8 @@ def save_cast(cast_id: str, label: str, hosts: list[dict]) -> dict:
         if not name or not voice:
             continue
         entry = {"name": name, "voice": voice}
-        for key in ("vibe", "f0", "rate", "speed", "seconds", "purity", "sample"):
+        for key in ("vibe", "f0", "rate", "speed", "engine", "exaggeration",
+                    "seconds", "purity", "sample"):
             if h.get(key) not in (None, ""):
                 entry[key] = h[key]
         clean.append(entry)
@@ -203,11 +204,12 @@ def sleep_prompt() -> str:
     return SLEEP_PROMPT
 
 
-def podcast_system_prompt(style: str = "waveform", topic: str = "", hosts: Optional[list[dict]] = None) -> str:
+def podcast_system_prompt(style: str = "waveform", topic: str = "",
+                          hosts: Optional[list[dict]] = None, turns: int = 0) -> str:
     style_text = PODCAST_STYLES.get(style, PODCAST_STYLES["waveform"])
     hosts = hosts or cast_hosts("duo")
     names = [h["name"] for h in hosts]
-    roster = "\n".join(f"- {h['name']}: {h['vibe']}" for h in hosts)
+    roster = "\n".join(f"- {h['name']}: {h.get('vibe') or 'co-host'}" for h in hosts)
     fmt = "\n".join(f"{n}: ..." for n in names)
     return (
         f"You are the writer for Mia's conversation podcast with {len(names)} hosts. "
@@ -215,8 +217,9 @@ def podcast_system_prompt(style: str = "waveform", topic: str = "", hosts: Optio
         f"Hosts (each speaks in their own voice):\n{roster}\n"
         "Write the episode as dialogue lines in exactly this format, one line per turn, no other text:\n"
         f"{fmt}\n"
-        f"Requirements: {max(8, len(names) * 2)}-{len(names) * 3} turns total, each host speaks at least "
-        "twice, no host speaks twice in a row, each turn 8-35 words, plain speakable text "
+        f"Requirements: {max(8, turns or len(names) * 2)}"
+        f"-{max(10, (turns or len(names) * 2) + max(2, len(names)))} turns total, each host speaks at least "
+        "twice, no host speaks twice in a row, each turn 7-32 words, plain speakable text "
         "with no markdown, no stage directions, no headings, no asterisks. "
         "Let them interrupt, disagree and joke like real friends. "
         "Open with a punchy hook and end with a natural sign-off."
@@ -254,14 +257,43 @@ def _wav_frames(wav: bytes) -> tuple[bytes, int]:
         return w.readframes(w.getnframes()), w.getframerate()
 
 
-def stitch(wavs: Iterable[bytes], gap_ms: int = 260) -> bytes:
-    """Join WAVs with a short silence between speakers, mono 16-bit."""
+def turn_gap(prev_text: str, next_text: str, index: int) -> int:
+    """Silence between two turns, in ms.
+
+    Real conversation is not a fixed gap: a quickback-and-forth is ~250 ms, a
+    new thought is ~600 ms, and a topic change gets a real beat. The values
+    carry small deterministic jitter so no two joins sound machine-even.
+    """
+    import random
+
+    rng = random.Random(f"{prev_text[:40]}|{next_text[:40]}|{index}")
+    prev = (prev_text or "").rstrip()
+    nxt = (next_text or "").lstrip()
+    gap = 380
+    if prev.endswith("?"):
+        gap = 330                      # answers come fast
+    elif prev.endswith("!"):
+        gap = 300
+    if re.match(r"^(and|but|so|right|yeah|okay|well|i mean)\b", nxt, re.I):
+        gap -= 90                      # continuation, not a new thought
+    if re.search(r"\b(anyway|moving on|the other thing|speaking of)\b", nxt, re.I):
+        gap += 240                     # explicit topic shift
+    if index and index % 7 == 6:
+        gap += 180                     # an occasional breath / beat
+    gap += rng.randint(-45, 65)
+    return max(210, min(900, gap))
+
+
+def stitch(wavs: Iterable[bytes], gap_ms: int | Iterable[int] = 260) -> bytes:
+    """Join WAVs with silence between speakers, mono 16-bit."""
+    wavs = list(wavs)
+    gaps = list(gap_ms) if not isinstance(gap_ms, int) else [gap_ms] * len(wavs)
     parts, rate = [], 24000
-    for wav in wavs:
+    for i, wav in enumerate(wavs):
         frames, sr = _wav_frames(wav)
         rate = sr
         parts.append(frames)
-        parts.append(b"\x00\x00" * int(sr * gap_ms / 1000))
+        parts.append(b"\x00\x00" * int(sr * (gaps[i] if i < len(gaps) else 260) / 1000))
     if not parts:
         return b""
     pcm = b"".join(parts)

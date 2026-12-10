@@ -124,3 +124,70 @@ Cloning a real person's voice is a likeness right in most jurisdictions. These
 tools copy *audio characteristics*; whether you may publish the result is a
 separate question. Use them on voices you own or have permission to use, and
 label synthetic episodes as synthetic.
+
+## A finetuning dataset from a real show
+
+When cloning stops being enough and you want to actually train a voice model,
+these three tools turn the same episodes into a described, per-person corpus.
+
+```
+sort_hosts.py  →  build_dataset.py  →  verify_dataset.py
+  who spoke,         transcript +          integrity +
+  one folder each    measurements          separation check
+```
+
+```bash
+# 1. sort every episode into one folder per host
+.venv/bin/python tools/sort_hosts.py --out data/hosts --limit 5400
+
+# 2. transcribe, measure, normalise, describe
+.venv/bin/python tools/build_dataset.py --speakers data/hosts --out data/dataset
+
+# 3. prove it (integrity, duplicates, speaker separability)
+.venv/bin/python tools/verify_dataset.py --dataset data/dataset
+```
+
+`sort_hosts.py` diarizes each episode on its own (voices separate cleanly
+within an episode), groups those per-episode clusters into voices across the
+run, and names each voice by voting with the *spoken* self-introductions.
+Name-based matching on 0.6 s intro lines is unreliable with 1.5 s windows, so
+the votes use 0.6 s windows that sit inside each intro sentence. The two
+producers share one microphone and merge under speaker embeddings, so their
+clips are split by measured clip-level pitch instead, anchored by Ellis's own
+"I'm Ellis".
+
+Result on the twelve analysed Waveform episodes (149.5 min, 1569 clips):
+
+| speaker | role | clips | minutes | median f0 | pitch range | pace |
+|---|---|---|---|---|---|---|
+| Marques | host | 359 | 35.0 | 109 Hz | 9.0 st | 4.3 w/s |
+| Andrew | host | 371 | 34.8 | 120 Hz | 7.5 st | 3.9 w/s |
+| David | host | 380 | 36.0 | 103 Hz | 8.5 st | 4.0 w/s |
+| Ellis | producer | 384 | 37.0 | 108 Hz | 8.7 st | 3.8 w/s |
+| Adam | producer | 75 | 6.7 | 160 Hz | 11.5 st | 3.7 w/s |
+
+Each folder holds 3-15 s clips, `reference.wav` (8-14 s conditioning clip),
+`dataset.wav` (~2 min pooled) and `metadata.jsonl`. One JSON line per clip:
+
+```json
+{"id":"marques_0007","speaker":"Marques","audio":"Marques/marques_0007.wav",
+ "duration_s":8.3,"f0_median_hz":111.4,"f0_range_semitones":9.8,
+ "rms_dbfs":-20.1,"peak_dbfs":-1.0,"silence_ratio":0.12,
+ "text":"…","words":31,"words_per_second":3.7,"quality":0.81,"clean":true,
+ "source_episode":"2026-11-27_tech-we-re-thankful-for.wav","source_start_s":612.4,
+ "source_end_s":620.7,"cluster_similarity":0.74,"split":"train","role":"host",
+ "mic":"close-mic studio"}
+```
+
+`dataset.json` adds a written voice description per person; `all.jsonl`,
+`train.jsonl`, `val.jsonl` and `clean.jsonl` are ready-made views (validation
+splits by source episode, so it never leaks). `verify.json` records integrity
+and the inter-speaker similarity matrix.
+
+Verified on the current run: 0 missing files, 0 duplicates, all 24 kHz mono
+PCM16, and every voice's nearest centroid is itself (5/5; diagonal 0.80-0.85,
+off-diagonal <= 0.55). Cloning straight from these `reference.wav` files gives
+5/5 identity with generated pitch within 6-10% of the source.
+
+Voices belong to the people who speak them; publishing a synthetic voice is a
+likeness right. The model was trained locally and the dataset stays in `data/`.

@@ -177,17 +177,34 @@ def cache_save(key: str, cache_dir: Path, wins: list[tuple[float, float]],
 _MODEL = None
 
 
-def speaker_model():
-    global _MODEL
+_DEVICE = "cpu"
+
+
+def pick_device(pref: str = "auto") -> str:
+    if pref != "auto":
+        return pref
+    try:
+        import torch
+
+        if torch.backends.mps.is_available():
+            return "mps"
+    except Exception:  # noqa: BLE001
+        pass
+    return "cpu"
+
+
+def speaker_model(device: str | None = None):
+    global _MODEL, _DEVICE
+    if device:
+        _DEVICE = device
     if _MODEL is not None:
         return _MODEL
-    import torch
     from speechbrain.inference.speaker import EncoderClassifier
 
     _MODEL = EncoderClassifier.from_hparams(
         source="speechbrain/spkrec-ecapa-voxceleb",
         savedir="models/spkrec-ecapa-voxceleb",
-        run_opts={"device": "cpu"},
+        run_opts={"device": _DEVICE},
     )
     return _MODEL
 
@@ -205,7 +222,10 @@ def embed(x: np.ndarray, wins: list[tuple[float, float]], batch: int = 16,
         n = max(len(s) for s in segs)
         arr = np.stack([np.pad(s, (0, n - len(s))) if len(s) < n else s for s in segs])
         with torch.no_grad():
-            emb = model.encode_batch(torch.from_numpy(arr)).squeeze(1).cpu().numpy()
+            batch_t = torch.from_numpy(arr)
+            if _DEVICE != "cpu":
+                batch_t = batch_t.to(_DEVICE)
+            emb = model.encode_batch(batch_t).squeeze(1).cpu().numpy()
         out.append(emb.astype(np.float32))
         if progress and (i // batch) % 20 == 0:
             done = i + len(chunk)
@@ -319,6 +339,35 @@ def utterances(wins: list[tuple[float, float]], labels: np.ndarray,
     return out
 
 
+def contiguous_reference(utts: list[dict], lab: int, target_sec: float) -> tuple[dict, float] | None:
+    """Pick one uninterrupted stretch of this speaker as the clone reference.
+
+    A reference stitched from separate clips teaches the cloner a choppy,
+    stop-start cadence. One continuous breath of speech carries the real
+    rhythm, pitch movement and pauses instead.
+    """
+    mine = [u for u in utts if u["label"] == lab]
+    others = [u for u in utts if u["label"] != lab]
+    if not mine:
+        return None
+    best = None
+    for u in mine:
+        if u["dur"] < 5.5:
+            continue
+        bleed = any(o["start"] < u["end"] - 0.25 and o["end"] > u["start"] + 0.25
+                    and o["sim"] > 0.35 for o in others)
+        if bleed:
+            continue
+        take = min(u["dur"], target_sec)
+        # prefer confident, long, and close to the target length
+        score = u["sim"] + 0.02 * take - 0.05 * abs(take - target_sec)
+        if best is None or score > best[0]:
+            best = (score, u, take)
+    if best is None:
+        return None
+    return best[1], float(best[2])
+
+
 def pick_clips(utts: list[dict], lab: int, min_clip: float, max_clip: float,
                limit: int) -> list[dict]:
     mine = [u for u in utts if u["label"] == lab and u["dur"] >= min_clip]
@@ -360,9 +409,18 @@ def main() -> int:
     ap.add_argument("--max-clip", type=float, default=14.0)
     ap.add_argument("--max-clips", type=int, default=8)
     ap.add_argument("--reference-sec", type=float, default=15.0)
+    ap.add_argument("--reference-mode", choices=("contiguous", "stitched"),
+                    default="contiguous",
+                    help="one uninterrupted span (better cadence) or pooled clips")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--device", default="auto", choices=("auto", "mps", "cpu"),
+                    help="embedding device (mps is ~8x faster on Apple Silicon)")
     ap.add_argument("--cache", default="data/emb_cache", help="embedding cache dir (empty string disables)")
     args = ap.parse_args()
+    dev = pick_device(args.device)
+    if dev != args.device:
+        print(f"  embedding device: {dev}", flush=True)
+    speaker_model(dev)
 
     paths: list[str] = []
     for pat in args.inputs:
@@ -508,28 +566,48 @@ def main() -> int:
                 continue
             ms = save_wav(sdir / f"clip_{j:02d}.wav", x)
             written.append({"file": f"{spk}/clip_{j:02d}.wav", "ms": ms,
-                            "score": round(u["score"], 3)})
+                            "score": round(u["score"], 3),
+                            "sim": round(float(u["sim"]), 3),
+                            "source": str(paths[u["file"]]),
+                            "start": round(float(u["start"]), 2),
+                            "end": round(float(u["end"]), 2)})
 
-        # Reference must clear Chatterbox's 5 s minimum, so pool every clean
-        # utterance (not just the ranked clips) and top up until it does.
-        pool = sorted(u_all, key=lambda u: u["sim"] + 0.01 * min(u["dur"], 8.0), reverse=True)
+        # Clone reference. Chatterbox reads ~10 s of it (6 s for the T3
+        # encoder, 10 s for S3Gen), so the target is 10-12 s of one
+        # uninterrupted, uncontaminated utterance.
         chunks, span = [], 0.0
-        for u in pool:
-            if span >= args.reference_sec:
-                break
-            d = min(u["end"] - u["start"], 6.0)
-            if d < 1.2:
-                continue
-            x = audios[u["file"]][int(u["start"] * SR):int((u["start"] + d) * SR)]
+        ref_mode = args.reference_mode
+        chosen = (contiguous_reference(u_all, lab, args.reference_sec)
+                  if ref_mode == "contiguous" else None)
+        if chosen is not None:
+            u, take = chosen
+            x = audios[u["file"]][int(u["start"] * SR):int((u["start"] + take) * SR)]
             piece = trim_edges(resample(x, SR, OUT_SR))
-            if piece.size < int(1.0 * OUT_SR):
-                continue
-            chunks.append(piece)
-            span += len(piece) / OUT_SR
-        if chunks:
-            gap = np.zeros(int(0.09 * OUT_SR), dtype=np.float32)
-            ref = np.concatenate([np.concatenate([c, gap]) for c in chunks])
-            save_wav(sdir / "reference.wav", ref[: int(args.reference_sec * OUT_SR)])
+            if piece.size >= int(5.5 * OUT_SR):
+                save_wav(sdir / "reference.wav", piece[: int(args.reference_sec * OUT_SR)])
+                chunks = [piece]
+                span = len(piece) / OUT_SR
+        if not chunks:
+            # Fall back to pooling the cleanest clips until the 5 s minimum.
+            ref_mode = "stitched"
+            pool = sorted(u_all, key=lambda u: u["sim"] + 0.01 * min(u["dur"], 8.0),
+                          reverse=True)
+            for u in pool:
+                if span >= args.reference_sec:
+                    break
+                d = min(u["end"] - u["start"], 6.0)
+                if d < 1.2:
+                    continue
+                x = audios[u["file"]][int(u["start"] * SR):int((u["start"] + d) * SR)]
+                piece = trim_edges(resample(x, SR, OUT_SR))
+                if piece.size < int(1.0 * OUT_SR):
+                    continue
+                chunks.append(piece)
+                span += len(piece) / OUT_SR
+            if chunks:
+                gap = np.zeros(int(0.09 * OUT_SR), dtype=np.float32)
+                ref = np.concatenate([np.concatenate([c, gap]) for c in chunks])
+                save_wav(sdir / "reference.wav", ref[: int(args.reference_sec * OUT_SR)])
 
         ds, span = [], 0.0
         for u in sorted(u_all, key=lambda u: u["sim"], reverse=True):
@@ -552,6 +630,7 @@ def main() -> int:
                  "reference": f"{spk}/reference.wav",
                  "dataset": f"{spk}/dataset.wav",
                  "reference_sec": ref_sec,
+                 "reference_mode": ref_mode,
                  "cloneable": cloneable,
                  "clips": written}
         manifest["speakers"].append(entry)

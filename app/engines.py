@@ -36,6 +36,7 @@ PARAKEET_PATH = MODELS / "parakeet-tdt-0.6b-v3"
 TTS_PATH = MODELS / "Kokoro-82M-bf16"
 POCKET_TTS_PATH = MODELS / "pocket-tts"
 CHATTERBOX_TURBO_PATH = MODELS / "chatterbox-turbo-4bit"
+CHATTERBOX_MULTI_PATH = MODELS / "chatterbox-multilingual-v3"
 MARVIS_PATH = MODELS / "marvis-tts-250m-8bit"
 CSM_PATH = MODELS / "csm-1b"
 SESAME_PROMPT_WAV = CSM_PATH / "prompts/conversational_a.wav"
@@ -107,6 +108,23 @@ def _wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
     return buf.getvalue()
 
 
+def _trim_silence(audio: np.ndarray, sr: int, keep_ms: int = 60) -> np.ndarray:
+    """Drop leading/trailing silence so joins are controlled by the pause model."""
+    win = max(1, int(sr * 0.02))
+    n = len(audio) // win
+    if n < 4:
+        return audio
+    rms = np.sqrt((audio[: n * win].reshape(n, win) ** 2).mean(axis=1))
+    thr = max(0.008, float(rms.max()) * 0.04)
+    voiced = np.flatnonzero(rms >= thr)
+    if voiced.size == 0:
+        return audio
+    keep = int(sr * keep_ms / 1000)
+    a = max(0, voiced[0] * win - keep)
+    b = min(len(audio), (voiced[-1] + 1) * win + keep)
+    return audio[a:b]
+
+
 def _tighten_pauses_array(
     audio: np.ndarray,
     sr: int = 24000,
@@ -163,7 +181,32 @@ def _resample_16k(audio: np.ndarray, sr: int) -> np.ndarray:
     return np.interp(x_new, x_old, audio).astype(np.float32)
 
 
-def _decode_to_float16k(audio_bytes: bytes, filename: str = "audio.webm") -> np.ndarray:
+def _resample(audio: np.ndarray, sr: int, target: int) -> np.ndarray:
+    if sr == target or audio.size == 0:
+        return audio.astype(np.float32, copy=False)
+    try:
+        import soxr
+
+        return soxr.resample(audio, sr, target, quality="HQ").astype(np.float32)
+    except Exception:  # noqa: BLE001
+        n_out = max(1, int(round(audio.size * target / sr)))
+        x_old = np.linspace(0.0, 1.0, audio.size, endpoint=False)
+        x_new = np.linspace(0.0, 1.0, n_out, endpoint=False)
+        return np.interp(x_new, x_old, audio).astype(np.float32)
+
+
+def read_wav_mono(path: Path) -> tuple[np.ndarray, int]:
+    """Read a PCM16 WAV at its native rate as float32 mono."""
+    with wave.open(str(path), "rb") as w:
+        sr, ch = w.getframerate(), w.getnchannels()
+        x = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+    if ch > 1:
+        x = x.reshape(-1, ch).mean(axis=1)
+    return np.ascontiguousarray(x, dtype=np.float32), sr
+
+
+def _decode_to_float(audio_bytes: bytes, filename: str = "audio.webm",
+                     target_sr: int = 16000) -> np.ndarray:
     """Decode WAV in memory (0ms overhead) or pipe compressed formats via ffmpeg (no temp files)."""
     if len(audio_bytes) >= 44 and audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE":
         try:
@@ -176,7 +219,7 @@ def _decode_to_float16k(audio_bytes: bytes, filename: str = "audio.webm") -> np.
                 arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
                 if ch > 1:
                     arr = arr.reshape(-1, ch).mean(axis=1)
-                return _resample_16k(arr, sr)
+                return _resample(arr, sr, target_sr)
         except Exception:  # noqa: BLE001
             pass
 
@@ -189,7 +232,7 @@ def _decode_to_float16k(audio_bytes: bytes, filename: str = "audio.webm") -> np.
             p = subprocess.run(
                 [
                     "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", raw_path,
-                    "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", "pipe:1",
+                    "-f", "s16le", "-acodec", "pcm_s16le", "-ar", str(target_sr), "-ac", "1", "pipe:1",
                 ],
                 capture_output=True,
                 timeout=30,
@@ -203,7 +246,7 @@ def _decode_to_float16k(audio_bytes: bytes, filename: str = "audio.webm") -> np.
         p = subprocess.run(
             [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
-                "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", "pipe:1",
+                "-f", "s16le", "-acodec", "pcm_s16le", "-ar", str(target_sr), "-ac", "1", "pipe:1",
             ],
             input=audio_bytes,
             capture_output=True,
@@ -212,6 +255,10 @@ def _decode_to_float16k(audio_bytes: bytes, filename: str = "audio.webm") -> np.
     if p.returncode != 0 or not p.stdout:
         raise RuntimeError("could not decode audio: " + p.stderr.decode(errors="replace")[:300])
     return np.frombuffer(p.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def _decode_to_float16k(audio_bytes: bytes, filename: str = "audio.webm") -> np.ndarray:
+    return _decode_to_float(audio_bytes, filename, target_sr=16000)
 
 
 def list_custom_voices() -> list[dict]:
@@ -245,6 +292,8 @@ class Engines:
         self.tts = None          # Kokoro 82M (~60ms)
         self.tts_pocket = None   # Kyutai Pocket-TTS (25ms Mimi neural streaming!)
         self.tts_turbo = None    # Chatterbox-Turbo 4-bit (133ms Sesame & custom clone streaming)
+        self.tts_multi = None     # full-precision Chatterbox multilingual (podcast quality)
+        self.tts_multi_conds: dict[tuple[str, float], object] = {}
         self.tts_turbo_active_ref: Optional[str] = None
         self.tts_turbo_conds: dict[str, object] = {}
         self.tts_marvis = None   # Marvis 250M 8-bit (447ms Sesame CSM streaming)
@@ -321,6 +370,31 @@ class Engines:
                 self.tts_turbo_active_ref = ref_key
         return self.tts_turbo
 
+    def _ensure_multi(self, ref_key: str = "", ref_path: Optional[Path] = None,
+                      exaggeration: float = 0.5):
+        """Full-precision Chatterbox multilingual: slower than Turbo, but it
+        takes emotion exaggeration and classifier-free guidance, which is what
+        gives a podcast real intonation and natural pauses."""
+        if self.tts_multi is None and CHATTERBOX_MULTI_PATH.exists():
+            from mlx_audio.tts.utils import load_model as load_tts
+
+            t = time.time()
+            log("loading Chatterbox multilingual 500M (podcast quality)...")
+            self.tts_multi = load_tts(str(CHATTERBOX_MULTI_PATH))
+            log(f"  podcast voice engine ready in {time.time() - t:.1f}s")
+        if self.tts_multi is None:
+            return None, None
+        if not ref_key:
+            return self.tts_multi, None
+        key = (ref_key, round(float(exaggeration), 2))
+        conds = self.tts_multi_conds.get(key)
+        if conds is None and ref_path and ref_path.exists():
+            x, sr = read_wav_mono(ref_path)
+            # the multilingual builder expects an MLX array, not numpy
+            conds = self.tts_multi.prepare_conditionals(mx.array(x), sr, float(exaggeration))
+            self.tts_multi_conds[key] = conds
+        return self.tts_multi, conds
+
     def _ensure_marvis(self):
         if self.tts_marvis is None and MARVIS_PATH.exists():
             from mlx_audio.tts.utils import load_model as load_tts
@@ -333,15 +407,17 @@ class Engines:
 
     def save_custom_voice(self, name: str, audio_bytes: bytes, filename: str = "sample.webm") -> dict:
         clean_name = re.sub(r"[^\w\s\-æøåÆØÅ]", "", (name or "My Voice")).strip()[:36] or "Custom Voice"
-        arr = _decode_to_float16k(audio_bytes, filename)
-        if arr.size < int(4.8 * 16000):  # Chatterbox refuses prompts <= 5 s
+        # Chatterbox conditions at 24 kHz; keeping the native rate preserves the
+        # upper harmonics that carry timbre and breath.
+        arr = _decode_to_float(audio_bytes, filename, target_sr=24000)
+        if arr.size < int(4.8 * 24000):  # Chatterbox refuses prompts <= 5 s
             raise ValueError("Voice sample must be at least 5 seconds long (5-12s recommended).")
-        # Cap at 18 seconds for clean fast conditioning
-        arr = arr[: 16000 * 18]
+        # Cap at 18 seconds; Chatterbox reads ~10 s of it for conditioning.
+        arr = arr[: 24000 * 18]
         CUSTOM_VOICES_DIR.mkdir(parents=True, exist_ok=True)
         vid = uuid.uuid4().hex[:10]
         wav_path = CUSTOM_VOICES_DIR / f"{vid}.wav"
-        wav_path.write_bytes(_wav_bytes(arr, 16000))
+        wav_path.write_bytes(_wav_bytes(arr, 24000))
         meta = {"id": vid, "name": clean_name, "created_at": time.time()}
         (CUSTOM_VOICES_DIR / f"{vid}.json").write_text(json.dumps(meta))
         # Pre-compute conditionals if Chatterbox-Turbo is available
@@ -857,12 +933,54 @@ class Engines:
         voice: str = "mia_soft",
         speed: float = 1.0,
         language: str = "en",
+        engine: str = "turbo",
+        exaggeration: float = 0.5,
+        cfg_weight: float = 0.5,
+        temperature: float = 0.7,
     ) -> bytes:
-        key = (text[:1200], voice, round(float(speed), 2), language)
+        key = (text[:1200], voice, round(float(speed), 2), language, engine,
+               round(float(exaggeration), 2), round(float(cfg_weight), 2),
+               round(float(temperature), 2))
         hit = self.tts_cache.get(key)
         if hit is not None:
             self.tts_cache.move_to_end(key)
             return hit
+
+        # Podcast quality path: full-precision multilingual Chatterbox. Slower
+        # than Turbo, but exaggeration + guidance give real intonation.
+        if engine == "multi" and (voice.startswith("custom:") or voice in SESAME_VOICES
+                                  or voice in ("sesame_turbo", "sesame_miles")):
+            ref_key, ref_path = "sesame", SESAME_PROMPT_WAV
+            if voice.startswith("custom:"):
+                vid = voice.split(":", 1)[1]
+                cand = CUSTOM_VOICES_DIR / f"{vid}.wav"
+                if cand.exists():
+                    ref_key, ref_path = voice, cand
+            import numpy as _np
+
+            with self.audio_lock:
+                model, conds = self._ensure_multi(ref_key, ref_path, exaggeration)
+                if model is not None and conds is not None:
+                    chunks, sr = [], 24000
+                    for r in model.generate(
+                        text, conds=conds, lang_code=("da" if language == "da" else "en"),
+                        exaggeration=float(exaggeration), cfg_weight=float(cfg_weight),
+                        temperature=float(temperature), verbose=False,
+                    ):
+                        chunks.append(_np.array(r.audio))
+                        sr = int(getattr(r, "sample_rate", 24000) or 24000)
+                    audio = _np.concatenate(chunks) if chunks else _np.zeros(1, dtype=_np.float32)
+                    audio = _trim_silence(audio.astype(_np.float32), sr)
+                    # Even mouth-to-mouth level between cloned voices, with a
+                    # gentle limiter so no host jumps out of the mix.
+                    peak = float(_np.percentile(_np.abs(audio), 99.5)) if audio.size else 0.0
+                    if peak > 0:
+                        audio = _np.tanh(audio * (0.78 / peak))
+                    wav = _wav_bytes(audio.astype(_np.float32), sr)
+                    self.tts_cache[key] = wav
+                    while len(self.tts_cache) > 128:
+                        self.tts_cache.popitem(last=False)
+                    return wav
 
         if language == "da" or voice.startswith("da_"):
             da_voice = "da_natural" if voice == "da_natural" else "da_fast"
