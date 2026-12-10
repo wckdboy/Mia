@@ -95,6 +95,20 @@ from self-introductions in the audio. Every clone is then verified by
 speaker-embedding similarity against all sources — the current Waveform five
 match 5/5 (pitch within 6–16% of source). See [tools/README.md](tools/README.md).
 
+### From the same audio to a finetuning set
+
+```bash
+.venv/bin/python tools/sort_hosts.py --out data/hosts --limit 5400
+.venv/bin/python tools/build_dataset.py --speakers data/hosts --out data/dataset
+.venv/bin/python tools/verify_dataset.py --dataset data/dataset
+```
+
+That yields a described corpus — one folder per person, transcripts, pitch,
+pace and pause measurements, episode-level train/val splits — plus
+`pack_dataset.py` for training shards and `sync_dataset.sh` for cheap object
+storage. Storage costs and the H100 recipe are in
+[docs/storage-and-training.md](docs/storage-and-training.md).
+
 ## Features
 
 - **Live call stage** — full-duplex audio, living orb, live captions, in-call

@@ -93,8 +93,12 @@ def to_wav(src: Path, dst: Path, section: str = "", normalize: bool = True) -> f
     args += ["-i", str(src)]
     if normalize:
         args += ["-af", "loudnorm=I=-20:TP=-3:LRA=11"]
-    args += ["-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(dst)]
+    # write atomically: a killed ffmpeg must not leave a short WAV that the
+    # next run mistakes for a finished episode
+    tmp = dst.with_name(dst.name + ".part")
+    args += ["-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", str(tmp)]
     subprocess.run(args, check=True)
+    tmp.replace(dst)
     return dst.stat().st_size / 48000
 
 
@@ -142,15 +146,16 @@ def main() -> int:
         stem = f"{it['date']}_{slug(it['title'])}"
         dst = out / f"{stem}.wav"
         if it["guid"] in done and not args.force and dst.exists():
-            print(f"skip (archived): {it['title']}")
+            print(f"skip (archived): {it['title']}", flush=True)
             total += dst.stat().st_size / 48000
             continue
         if it["guid"] in done and not args.force:
-            print(f"skip (archived): {it['title']}")
+            print(f"skip (archived): {it['title']}", flush=True)
         if dst.exists() and not args.force:
-            print(f"skip (exists): {dst.name}")
+            print(f"skip (exists): {dst.name}", flush=True)
             total += dst.stat().st_size / 48000
             continue
+        (out / f"{stem}.wav.part").unlink(missing_ok=True)
         tmp = out / f"{stem}.mp3"
         t0 = time.time()
         with httpx.stream("GET", it["url"], follow_redirects=True, timeout=600) as r:
@@ -172,7 +177,7 @@ def main() -> int:
         done.add(it["guid"])
         total += secs
         print(f"{it['date']}  {mb:5.0f} MB -> {secs/60:5.1f} min wav  "
-              f"({time.time()-t0:.1f}s)  {dst.name}")
+              f"({time.time()-t0:.1f}s)  {dst.name}", flush=True)
 
     print(f"\n{total/60:.1f} min of audio in {out}")
     print(f"next: .venv/bin/python tools/diarize.py \"{out}/*.wav\" --k 5")

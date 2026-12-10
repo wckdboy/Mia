@@ -299,7 +299,8 @@ def main() -> int:
     ap.add_argument("--clusters", type=int, default=6,
                     help="per-episode k (five hosts, plus a guest/producer pair)")
     ap.add_argument("--group-threshold", type=float, default=0.60)
-    ap.add_argument("--max-clips", type=int, default=400, help="per person")
+    ap.add_argument("--max-clips", type=int, default=0,
+                    help="per person; 0 = no cap (use for a full corpus)")
     ap.add_argument("--min-sec", type=float, default=3.0)
     ap.add_argument("--max-sec", type=float, default=15.0)
     ap.add_argument("--producer-split", action="store_true", default=True,
@@ -312,8 +313,8 @@ def main() -> int:
 
     cache_dir = Path(args.cache)
     excl = [e for e in args.exclude.split(",") if e.strip()]
-    files = [f for f in sorted(glob.glob(args.waveform))
-             if not any(e in Path(f).name for e in excl)]
+    files = sorted({f for pat in args.waveform.split(",") for f in glob.glob(pat)})
+    files = [f for f in files if not any(e in Path(f).name for e in excl)]
     if not files:
         print("no episodes matched", file=sys.stderr)
         return 2
@@ -457,6 +458,7 @@ def main() -> int:
     for p in order:
         (out / slot[p]).mkdir()
 
+    cap = args.max_clips if args.max_clips > 0 else 10 ** 9
     clips_by_person: dict[str, list[dict]] = defaultdict(list)
     secs: dict[str, float] = defaultdict(float)
     by_source: dict[str, list[dict]] = defaultdict(list)
@@ -468,10 +470,10 @@ def main() -> int:
         x, sr = sf.read(path, dtype="float32", always_2d=True)
         x = np.ascontiguousarray(x.mean(axis=1), dtype=np.float32)
         for r in sorted(runs, key=lambda r: r["start"]):
-            if len(clips_by_person[r["person"]]) >= args.max_clips:
+            if len(clips_by_person[r["person"]]) >= cap:
                 continue
             for y, a, b in cut_clips(x, sr, r, args.max_sec, args.min_sec):
-                if len(clips_by_person[r["person"]]) >= args.max_clips:
+                if len(clips_by_person[r["person"]]) >= cap:
                     break
                 n = len(clips_by_person[r["person"]])
                 rel = f"{slot[r['person']]}/clip_{n:03d}.wav"

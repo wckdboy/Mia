@@ -32,7 +32,8 @@
   running server), `test_live_ws.py` (WebSocket voice loop + E2E latency), `test_e2e.py` (voice
   round-trip probe).
 - `models/` — downloaded MLX weights, gitignored, not part of the code.
-- No `docs/` directory and no CI workflows exist yet.
+- `docs/` — operational notes (`storage-and-training.md`: corpus hosting and the H100 recipe).
+- No CI workflows exist yet.
 
 ## Authoritative commands
 

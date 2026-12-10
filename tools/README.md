@@ -156,15 +156,15 @@ producers share one microphone and merge under speaker embeddings, so their
 clips are split by measured clip-level pitch instead, anchored by Ellis's own
 "I'm Ellis".
 
-Result on the twelve analysed Waveform episodes (149.5 min, 1569 clips):
+Result on the forty analysed Waveform episodes (16.3 h, 10,357 clips):
 
 | speaker | role | clips | minutes | median f0 | pitch range | pace |
 |---|---|---|---|---|---|---|
-| Marques | host | 359 | 35.0 | 109 Hz | 9.0 st | 4.3 w/s |
-| Andrew | host | 371 | 34.8 | 120 Hz | 7.5 st | 3.9 w/s |
-| David | host | 380 | 36.0 | 103 Hz | 8.5 st | 4.0 w/s |
-| Ellis | producer | 384 | 37.0 | 108 Hz | 8.7 st | 3.8 w/s |
-| Adam | producer | 75 | 6.7 | 160 Hz | 11.5 st | 3.7 w/s |
+| Marques | host | 3541 | 337.9 | 108 Hz | 9.6 st | 4.1 w/s |
+| David | host | 2713 | 257.3 | 102 Hz | 9.4 st | 3.8 w/s |
+| Andrew | host | 2219 | 205.4 | 121 Hz | 7.5 st | 3.9 w/s |
+| Ellis | producer | 1484 | 139.3 | 108 Hz | 8.9 st | 3.9 w/s |
+| Adam | producer | 400 | 35.4 | 158 Hz | 11.0 st | 3.9 w/s |
 
 Each folder holds 3-15 s clips, `reference.wav` (8-14 s conditioning clip),
 `dataset.wav` (~2 min pooled) and `metadata.jsonl`. One JSON line per clip:
@@ -185,9 +185,41 @@ splits by source episode, so it never leaks). `verify.json` records integrity
 and the inter-speaker similarity matrix.
 
 Verified on the current run: 0 missing files, 0 duplicates, all 24 kHz mono
-PCM16, and every voice's nearest centroid is itself (5/5; diagonal 0.80-0.85,
-off-diagonal <= 0.55). Cloning straight from these `reference.wav` files gives
+PCM16, and every voice's nearest centroid is itself (5/5; off-diagonal <= 0.52). Cloning straight from these `reference.wav` files gives
 5/5 identity with generated pitch within 6-10% of the source.
 
 Voices belong to the people who speak them; publishing a synthetic voice is a
 likeness right. The model was trained locally and the dataset stays in `data/`.
+
+## Keeping it cheap: archive, pack, push
+
+The raw-WAV stage is the only part that gets big (388 episodes ≈ 108 GB), and
+it is re-downloadable. Three more tools make the corpus cheap to keep and fast
+to move to a GPU node:
+
+```
+archive_raw.py  →  pack_dataset.py  →  sync_dataset.sh
+  WAV→FLAC           WebDataset tar      rclone to B2/R2
+  + manifest          + sha256 manifest   (push/pull/check)
+```
+
+```bash
+# lossless 43% smaller; verifies duration before deleting each WAV
+.venv/bin/python tools/archive_raw.py --dir data/waveform --jobs 2
+
+# sort/build from the FLAC archive (SoundFile reads it directly)
+.venv/bin/python tools/sort_hosts.py --waveform 'data/waveform/*.flac' --limit 5400
+
+# one tar per ~256 MB with <id>.wav/.txt/.json + a sha256 manifest
+.venv/bin/python tools/pack_dataset.py --dataset data/dataset --out data/packed --flac
+
+# copy to cheap storage, then prove the copy
+tools/sync_dataset.sh push          # REMOTE=b2:mia-data PREFIX=dataset/2026-12-10
+tools/sync_dataset.sh check
+```
+
+`pack_dataset.py --verify DIR` re-hashes every shard against the manifest, on
+any machine, without the original dataset. `archive_raw.py --verify` does the
+same for the episode archive. See
+[docs/storage-and-training.md](../docs/storage-and-training.md) for the storage
+costs and the H100 finetuning recipe.
