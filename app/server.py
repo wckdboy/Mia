@@ -489,7 +489,7 @@ class OpenAIChatReq(BaseModel):
 class OpenAISpeechReq(BaseModel):
     model: str = "pocket-tts"
     input: str
-    voice: str = "pocket_alba"
+    voice: str = "sesame_turbo"
     speed: float = 1.0
 
 
@@ -585,7 +585,7 @@ async def openai_speech(body: OpenAISpeechReq):
     text = body.input.strip()
     if not text:
         raise HTTPException(400, "empty input")
-    voice = body.voice if body.voice not in ("alloy", "nova", "shimmer", "echo", "onyx", "fable") else "pocket_alba"
+    voice = body.voice if body.voice not in ("alloy", "nova", "shimmer", "echo", "onyx", "fable") else "sesame_turbo"
     lang = detect_language(text)
     wav = await asyncio.to_thread(engines.synthesize, text[:1200], voice, body.speed, lang)
     return Response(content=wav, media_type="audio/wav")

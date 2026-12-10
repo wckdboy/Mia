@@ -71,7 +71,7 @@ const state = {
 
 function loadSettings() {
   const defaults = {
-    voice: "pocket_alba",
+    voice: "sesame_turbo",
     speed: 1,
     speak: true,
     autoSend: true,
@@ -87,7 +87,7 @@ function loadSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem("medvoice.settings") || "{}");
     const merged = Object.assign(defaults, saved);
-    if (merged.voice === "af_heart") merged.voice = "pocket_alba";
+    if (merged.voice === "af_heart" || merged.voice === "pocket_alba") merged.voice = "sesame_turbo";
     return merged;
   } catch {
     return defaults;

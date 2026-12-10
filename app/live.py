@@ -690,7 +690,7 @@ async def handle_live_socket(
                             (conv_id, "assistant", desc, time.time()),
                         )
                     await send_json({"type": "delta", "turn_id": my_turn, "text": desc})
-                    voice = str(cfg.get("voice") or "pocket_alba")
+                    voice = str(cfg.get("voice") or "sesame_turbo")
                     speed = float(cfg.get("speed") or 1.0)
                     spoken = clean_for_speech(desc, keep_paralinguistic=(voice == "sesame_turbo"))
                     sent_meta = False
