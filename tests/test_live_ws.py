@@ -161,10 +161,15 @@ async def main():
             await ws.send(json.dumps({"type": "speech_start"}))
             for i in range(0, len(pcm), 3200):
                 await ws.send(pcm[i : i + 3200])
+            # early ASR pass at 120ms of silence, then end-of-turn at 310ms
+            await ws.send(json.dumps({"type": "prepause"}))
+            await asyncio.sleep(0.6)
             t_soft = time.perf_counter()
-            await ws.send(json.dumps({"type": "soft_pause"}))
+            await ws.send(json.dumps({"type": "soft_pause", "silence_ms": 310}))
             soft_first = None
             soft_smart = False
+            soft_stt = None
+            soft_prepass = False
             while True:
                 m = await asyncio.wait_for(ws.recv(), timeout=30.0)
                 if isinstance(m, bytes):
@@ -174,10 +179,17 @@ async def main():
                     ev = json.loads(m)
                     if ev.get("type") == "transcript" and ev.get("smart_turn"):
                         soft_smart = True
+                        soft_stt = ev.get("stt_ms")
+                        soft_prepass = bool(ev.get("prepass"))
                     elif ev.get("type") == "turn_done":
                         break
             assert soft_smart and soft_first is not None
-            print(f"  ok   smart semantic turn (soft_pause): E2E={(soft_first-t_soft)*1000:.0f}ms")
+            assert soft_prepass, f"pre-pause ASR was not reused (stt={soft_stt}ms)"
+            assert soft_stt == 0, f"expected zero critical-path STT, got {soft_stt}ms"
+            print(
+                f"  ok   smart semantic turn (prepause reuse): E2E={(soft_first-t_soft)*1000:.0f}ms "
+                f"(critical-path stt={soft_stt:.0f}ms)"
+            )
 
             # 5. Switch voice live to sesame_turbo (Chatterbox-Turbo 4-bit Sesame clone!)
             await ws.send(json.dumps({"type": "config", "voice": "sesame_turbo"}))

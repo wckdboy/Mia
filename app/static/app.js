@@ -881,6 +881,7 @@ const live = {
   lastStats: null,
   latencyExpanded: false,
   softPauseSent: false,
+  prepauseSent: false,
   holdExtended: false,
   camStream: null,
   camFacing: "environment",
@@ -1232,6 +1233,7 @@ async function startLiveCall() {
           live.speakingIn = true;
           live.silenceSince = 0;
           live.softPauseSent = false;
+          live.prepauseSent = false;
           live.holdExtended = false;
           live.curUserText = "";
           $("#liveUserCap").textContent = "Listening…";
@@ -1253,22 +1255,29 @@ async function startLiveCall() {
       if (rms > keepThresh) {
         live.silenceSince = 0;
         live.softPauseSent = false;
+        live.prepauseSent = false;
         live.holdExtended = false;
       } else {
         if (!live.silenceSince) live.silenceSince = now;
         const quietMs = now - live.silenceSince;
+        if (quietMs > 120 && !live.prepauseSent) {
+          live.prepauseSent = true;
+          liveSendJson({ type: "prepause" });
+        }
         if (!live.softPauseSent && quietMs > 310) {
           live.softPauseSent = true;
-          liveSendJson({ type: "soft_pause" });
+          liveSendJson({ type: "soft_pause", silence_ms: Math.round(quietMs) });
         }
         const hardLimit = live.holdExtended ? 1150 : 620;
         if (quietMs > hardLimit) {
           live.speakingIn = false;
           live.silenceSince = 0;
           live.softPauseSent = false;
+          live.prepauseSent = false;
+          live.prepauseSent = false;
           live.holdExtended = false;
           setLiveStatus("thinking", "Thinking…");
-          liveSendJson({ type: "speech_end" });
+          liveSendJson({ type: "speech_end", silence_ms: Math.round(quietMs) });
         }
       }
     }
@@ -1329,6 +1338,7 @@ async function startLiveCall() {
           live.speakingIn = false;
           live.silenceSince = 0;
           live.softPauseSent = false;
+          live.prepauseSent = false;
           live.holdExtended = false;
         }
         if (msg.language) state.turnLang = msg.language;

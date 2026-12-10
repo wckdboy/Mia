@@ -80,6 +80,7 @@ async def handle_live_socket(
     audio_buf = bytearray()
     speaking_in = False
     partial_task: Optional[asyncio.Task] = None
+    prepass: dict = {"task": None, "buf_len": 0, "text": None, "stt_ms": 0.0}
     turn_id = 0
     active_cancel: Optional[threading.Event] = None
     active_turn_task: Optional[asyncio.Task] = None
@@ -141,6 +142,7 @@ async def handle_live_socket(
         t_turn_start: Optional[float] = None,
         detected_lang: str = "en",
         smart_turn: bool = False,
+        silence_ms: float = 0.0,
     ):
         nonlocal turn_id, active_cancel
         cancel_active_turn(notify=False)
@@ -415,6 +417,9 @@ async def handle_live_socket(
                 "clause_ms": round(clause_ms, 1),
                 "tts_ms": round(tts_first_ms, 1),
                 "e2e_ms": round(e2e_ms, 1),
+                "silence_ms": round(silence_ms, 1),
+                # what the user actually experiences: silence wait + pipeline
+                "e2e_user_ms": round(silence_ms + e2e_ms, 1),
                 "total_ms": round(total_ms, 1),
                 "tok_s": tok_s,
             })
@@ -528,6 +533,7 @@ async def handle_live_socket(
                 cancel_active_turn(notify=True)
                 audio_buf.clear()
                 speaking_in = True
+                prepass.update({"task": None, "buf_len": 0, "text": None, "stt_ms": 0.0})
                 if partial_task and not partial_task.done():
                     partial_task.cancel()
                 partial_task = asyncio.create_task(partial_loop())
@@ -556,16 +562,46 @@ async def handle_live_socket(
                         except Exception:  # noqa: BLE001
                             pass
                     asyncio.create_task(_prewarm())
+            elif kind == "prepause":
+                # Early ASR on a short silence so the transcript is ready before end-of-turn.
+                if not speaking_in or prepass["task"] is not None or len(audio_buf) < 6400:
+                    continue
+                snap = bytes(audio_buf)
+                sr0 = int(cfg.get("sample_rate") or 16000)
+                lang0 = str(cfg.get("language") or "auto")
+                prepass["buf_len"] = len(snap)
+
+                async def _prepass(snap=snap, sr0=sr0, lang0=lang0):
+                    t = time.perf_counter()
+                    try:
+                        txt = await asyncio.to_thread(engines.transcribe_pcm16, snap, sr0, lang0)
+                        prepass["text"] = txt
+                        prepass["stt_ms"] = (time.perf_counter() - t) * 1000
+                    except Exception as e:  # noqa: BLE001
+                        log("prepass failed:", e)
+
+                prepass["task"] = asyncio.create_task(_prepass())
             elif kind == "soft_pause":
                 # Smart Semantic End-of-Turn (~320ms pause): commit immediately if complete, else hold!
                 if not speaking_in or len(audio_buf) < 4800:
                     continue
+                silence_ms = float(ev.get("silence_ms") or 0.0)
                 t_end = time.perf_counter()
-                snap = bytes(audio_buf)
                 sr = int(cfg.get("sample_rate") or 16000)
                 lang = str(cfg.get("language") or "auto")
-                text = await asyncio.to_thread(engines.transcribe_pcm16, snap, sr, lang)
-                stt_ms = (time.perf_counter() - t_end) * 1000
+                text, stt_ms, used_prepass = None, 0.0, False
+                if prepass["task"] is not None:
+                    try:
+                        await asyncio.wait_for(asyncio.shield(prepass["task"]), timeout=2.0)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if prepass["text"] and len(audio_buf) - prepass["buf_len"] <= 9600:
+                        text, stt_ms, used_prepass = prepass["text"], 0.0, True
+                if text is None:
+                    snap = bytes(audio_buf)
+                    text = await asyncio.to_thread(engines.transcribe_pcm16, snap, sr, lang)
+                    stt_ms = (time.perf_counter() - t_end) * 1000
+                prepass.update({"task": None, "buf_len": 0, "text": None, "stt_ms": 0.0})
                 if text and is_utterance_complete(text):
                     speaking_in = False
                     if partial_task and not partial_task.done():
@@ -578,9 +614,11 @@ async def handle_live_socket(
                         "language": det,
                         "stt_ms": round(stt_ms, 1),
                         "smart_turn": True,
+                        "prepass": used_prepass,
                     })
                     active_turn_task = asyncio.create_task(
-                        run_turn(text, stt_ms=stt_ms, t_turn_start=t_end, detected_lang=det, smart_turn=True)
+                        run_turn(text, stt_ms=stt_ms, t_turn_start=t_end, detected_lang=det,
+                                 smart_turn=True, silence_ms=silence_ms)
                     )
                 else:
                     await send_json({"type": "hold_turn", "text": text})
@@ -588,10 +626,12 @@ async def handle_live_socket(
                 if not speaking_in:
                     continue
                 speaking_in = False
+                silence_ms = float(ev.get("silence_ms") or 0.0)
                 if partial_task and not partial_task.done():
                     partial_task.cancel()
                 pcm = bytes(audio_buf)
                 audio_buf.clear()
+                prepass.update({"task": None, "buf_len": 0, "text": None, "stt_ms": 0.0})
                 if len(pcm) < 3200:  # < 100ms
                     await send_json({"type": "transcript", "text": "", "stt_ms": 0})
                     continue
@@ -604,7 +644,8 @@ async def handle_live_socket(
                 await send_json({"type": "transcript", "text": text, "language": det, "stt_ms": round(stt_ms, 1)})
                 if text:
                     active_turn_task = asyncio.create_task(
-                        run_turn(text, stt_ms=stt_ms, t_turn_start=t_end, detected_lang=det)
+                        run_turn(text, stt_ms=stt_ms, t_turn_start=t_end, detected_lang=det,
+                                 silence_ms=silence_ms)
                     )
             elif kind == "vision":
                 # Live camera snap -> local MedGemma 4B vision -> spoken response!
