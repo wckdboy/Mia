@@ -74,6 +74,41 @@ PODCAST_HOSTS = {
 
 DEFAULT_VOICES = {"A": "sesame_turbo", "B": "pocket_marius"}
 
+# Casts are matched to each host archetype using measured voice features
+# (median f0, words/sec, spectral centroid, RMS variation) - not voice clones.
+# f0 / rate figures are from tests/analyse_voices.py on this machine.
+PODCAST_CASTS = {
+    "duo": {
+        "label": "Two hosts",
+        "hosts": [
+            {"name": "Mia", "voice": "sesame_turbo", "f0": 209, "rate": 2.86,
+             "vibe": "warm host who steers the episode"},
+            {"name": "Marius", "voice": "pocket_marius", "f0": 150, "rate": 3.89,
+             "vibe": "dry co-host who pushes back"},
+        ],
+    },
+    "waveform": {
+        "label": "Waveform five",
+        # Closest measured local voice per host, chosen by pitch/pace/energy.
+        "hosts": [
+            {"name": "Marques", "voice": "am_michael", "f0": 119, "rate": 3.30,
+             "vibe": "calm anchor, low measured pitch, authoritative but never loud"},
+            {"name": "David", "voice": "sesame_miles", "f0": 127, "rate": 3.47,
+             "vibe": "warm, very expressive, quick to get excited about a detail"},
+            {"name": "Andrew", "voice": "pocket_alba", "f0": 129, "rate": 3.19,
+             "vibe": "dry, low-variation delivery, deadpan jokes"},
+            {"name": "Adam", "voice": "pocket_marius", "f0": 149, "rate": 3.89,
+             "vibe": "fastest talker, playful, always the first to riff"},
+            {"name": "Ellis", "voice": "mia_bright", "f0": 177, "rate": 3.60,
+             "vibe": "bright producer energy, cuts in with the practical angle"},
+        ],
+    },
+}
+
+
+def cast_hosts(cast: str = "duo") -> list[dict]:
+    return PODCAST_CASTS.get(cast, PODCAST_CASTS["duo"])["hosts"]
+
 _SLEEP_WORDS = re.compile(
     r"\b(can'?t sleep|insomnia|sleep|bed|tired|exhausted|sleepy|night|nightmare|"
     r"relax|relaxing|calm me|soothe|soothing|stress|stressed|anxious|anxiety|wind down)\b",
@@ -103,35 +138,50 @@ def sleep_prompt() -> str:
     return SLEEP_PROMPT
 
 
-def podcast_system_prompt(style: str = "waveform", topic: str = "") -> str:
+def podcast_system_prompt(style: str = "waveform", topic: str = "", hosts: Optional[list[dict]] = None) -> str:
     style_text = PODCAST_STYLES.get(style, PODCAST_STYLES["waveform"])
+    hosts = hosts or cast_hosts("duo")
+    names = [h["name"] for h in hosts]
+    roster = "\n".join(f"- {h['name']}: {h['vibe']}" for h in hosts)
+    fmt = "\n".join(f"{n}: ..." for n in names)
     return (
-        "You are the writer for Mia's two-host conversation podcast. "
+        f"You are the writer for Mia's conversation podcast with {len(names)} hosts. "
         f"Topic: {topic or 'a curious tech story'}.\n{style_text}\n"
-        "Write the episode as dialogue lines, cheapest to read aloud, in exactly this format, "
-        "one line per turn, no other text:\n"
-        "A: ...\nB: ...\n"
-        "Requirements: 8-12 turns total, alternate A and B, each turn 8-35 words, "
-        "plain speakable text with no markdown, no stage directions, no headings. "
+        f"Hosts (each speaks in their own voice):\n{roster}\n"
+        "Write the episode as dialogue lines in exactly this format, one line per turn, no other text:\n"
+        f"{fmt}\n"
+        f"Requirements: {max(8, len(names) * 2)}-{len(names) * 3} turns total, each host speaks at least "
+        "twice, no host speaks twice in a row, each turn 8-35 words, plain speakable text "
+        "with no markdown, no stage directions, no headings, no asterisks. "
+        "Let them interrupt, disagree and joke like real friends. "
         "Open with a punchy hook and end with a natural sign-off."
     )
 
 
-def parse_script(text: str) -> list[dict]:
-    """Parse 'A: ...' / 'B: ...' lines into turns, tolerating noise."""
+def parse_script(text: str, names: Optional[list[str]] = None) -> list[dict]:
+    """Parse 'Name: ...' or 'A: ...' lines into turns, tolerating noise."""
     turns: list[dict] = []
+    known = [n for n in (names or []) if n] or ["A", "B"]
     for raw in (text or "").splitlines():
         line = raw.strip().strip("*_`#")
         if not line:
             continue
-        m = re.match(r"^(?:host\s*)?([AB])\s*(?:\([^)]*\))?\s*[:：-]\s*(.+)$", line, re.I)
-        if not m:
-            continue
-        body = re.sub(r"\s+", " ", m.group(2)).strip()
+        speaker = None
+        for n in known:
+            m = re.match(rf"^(?:host\s*)?{re.escape(n)}\s*(?:\([^)]*\))?\s*[:：-]\s*(.+)$", line, re.I)
+            if m:
+                speaker, body = n, m.group(1)
+                break
+        if speaker is None:
+            m = re.match(r"^(?:host\s*)?([A-E])\s*(?:\([^)]*\))?\s*[:：-]\s*(.+)$", line, re.I)
+            if not m:
+                continue
+            speaker, body = m.group(1).upper(), m.group(2)
+        body = re.sub(r"\s+", " ", body).strip(" *")
         if len(body) < 2:
             continue
-        turns.append({"speaker": m.group(1).upper(), "text": body})
-    return turns[:24]
+        turns.append({"speaker": speaker, "text": body})
+    return turns[:30]
 
 
 def _wav_frames(wav: bytes) -> tuple[bytes, int]:

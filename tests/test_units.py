@@ -181,5 +181,17 @@ check("podcast parse", [(t["speaker"], t["text"]) for t in turns],
 check("podcast ignores junk", modes.parse_script("just a sentence"), [])
 check("sleep speed slow", modes.MODES["sleep"]["speed"] < 0.9, True)
 
+# casts
+cast = modes.cast_hosts("waveform")
+check("waveform cast size", len(cast), 5)
+check("waveform cast names", [h["name"] for h in cast],
+      ["Marques", "David", "Andrew", "Adam", "Ellis"])
+check("waveform cast distinct voices", len({h["voice"] for h in cast}), 5)
+names = [h["name"] for h in cast]
+named = modes.parse_script("Marques: Welcome back.\nDavid: Great to be here.\nAndrew: Hi.", names)
+check("cast parse named", [(t["speaker"], t["text"]) for t in named],
+      [("Marques", "Welcome back."), ("David", "Great to be here."), ("Andrew", "Hi.")])
+check("cast prompt lists hosts", all(n in modes.podcast_system_prompt("waveform", "x", cast) for n in names), True)
+
 print(f"\npassed: {passed}  failed: {failed}")
 sys.exit(1 if failed else 0)

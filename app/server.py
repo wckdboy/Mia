@@ -410,13 +410,19 @@ PODCAST_CACHE: "OrderedDict[str, bytes]" = OrderedDict()
 class PodcastReq(BaseModel):
     topic: str = ""
     style: str = "waveform"
+    cast: str = "duo"
     voice_a: str = ""
     voice_b: str = ""
 
 
 @api.get("/api/modes")
 def list_modes():
-    return {"modes": modes.MODES, "styles": list(modes.PODCAST_STYLES), "auto": True}
+    return {
+        "modes": modes.MODES,
+        "styles": list(modes.PODCAST_STYLES),
+        "casts": {k: {"label": v["label"], "hosts": v["hosts"]} for k, v in modes.PODCAST_CASTS.items()},
+        "auto": True,
+    }
 
 
 @api.post("/api/podcast")
@@ -425,23 +431,31 @@ async def make_podcast(body: PodcastReq):
 
     topic = body.topic.strip() or "a curious tech story"
     style = body.style if body.style in modes.PODCAST_STYLES else "waveform"
-    voice_a = body.voice_a or modes.DEFAULT_VOICES["A"]
-    voice_b = body.voice_b or modes.DEFAULT_VOICES["B"]
+    cast = body.cast if body.cast in modes.PODCAST_CASTS else "duo"
+    hosts = modes.cast_hosts(cast)
+    by_name = {h["name"]: h["voice"] for h in hosts}
+    if cast == "duo":
+        if body.voice_a:
+            by_name[hosts[0]["name"]] = body.voice_a
+        if body.voice_b:
+            by_name[hosts[1]["name"]] = body.voice_b
 
     def render():
         msgs = [
-            {"role": "system", "content": modes.podcast_system_prompt(style, topic)},
+            {"role": "system", "content": modes.podcast_system_prompt(style, topic, hosts)},
             {"role": "user", "content": f"Write the episode about: {topic}"},
         ]
         script = "".join(engines.stream_local(
-            DEFAULT_MODEL, f"podcast:{uuid.uuid4().hex}", msgs, max_tokens=900, temperature=0.9,
+            DEFAULT_MODEL, f"podcast:{uuid.uuid4().hex}", msgs, max_tokens=1200, temperature=0.9,
         ))
-        turns = modes.parse_script(script)
+        turns = modes.parse_script(script, [h["name"] for h in hosts])
         if not turns:
             return None
         from text_utils import clean_for_speech as _clean
-        wavs = [engines.synthesize(_clean(t["text"], keep_paralinguistic=True),
-                                   voice_a if t["speaker"] == "A" else voice_b) for t in turns]
+        wavs = []
+        for t in turns:
+            voice = by_name.get(t["speaker"], hosts[0]["voice"])
+            wavs.append(engines.synthesize(_clean(t["text"], keep_paralinguistic=True), voice))
         return turns, modes.stitch(wavs)
 
     result = await asyncio.to_thread(render)
@@ -457,6 +471,9 @@ async def make_podcast(body: PodcastReq):
         "topic": topic,
         "style": style,
         "turns": turns,
+        "cast": cast,
+        "cast_label": modes.PODCAST_CASTS[cast]["label"],
+        "hosts": hosts,
         "audio_url": f"/api/podcast/{pid}.wav",
         "bytes": len(wav),
     }

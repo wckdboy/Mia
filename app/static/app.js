@@ -2708,6 +2708,7 @@ async function generatePodcast() {
       body: JSON.stringify({
         topic,
         style: $("#podcastStyle").value,
+        cast: $("#podcastCast").value,
         voice_a: $("#podcastVoiceA").value,
         voice_b: $("#podcastVoiceB").value,
       }),
@@ -2719,9 +2720,9 @@ async function generatePodcast() {
     $("#podcastPlayer").hidden = false;
     drawPodcastWave(data.audio_url);
     $("#podcastScript").innerHTML = data.turns
-      .map((t) => `<div class="podcast-turn"><b>Host ${t.speaker}</b>${escapeHtml(t.text)}</div>`)
+      .map((t) => `<div class="podcast-turn"><b>${escapeHtml(t.speaker)}</b>${escapeHtml(t.text)}</div>`)
       .join("");
-    status.textContent = `${data.turns.length} turns - ${Math.round(data.bytes / 48000)}s of audio`;
+    status.textContent = `${data.cast_label || "Two hosts"} - ${data.turns.length} turns - ${Math.round(data.bytes / 48000)}s of audio`;
     audio.play().catch(() => {});
     toast("Episode ready");
   } catch (e) {
