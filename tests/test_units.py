@@ -4,6 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 
+import modes  # noqa: E402
 from live import window_history  # noqa: E402
 from text_utils import (  # noqa: E402
     ClauseSplitter,
@@ -165,6 +166,20 @@ check("smart_turn: incomplete filler EN", is_utterance_complete("So I was thinki
 check("smart_turn: incomplete conjunction EN", is_utterance_complete("I went to the store and"), False)
 check("smart_turn: incomplete conjunction DA", is_utterance_complete("Jeg tænkte på at vi skulle men"), False)
 check("smart_turn: trailing ellipsis", is_utterance_complete("Wait let me see..."), False)
+
+# modes: intelligent switching
+check("mode: podcast keyword", modes.classify("make a podcast about local AI"), "podcast")
+check("mode: sleep keyword", modes.classify("I can't sleep tonight", hour=14), "sleep")
+check("mode: late night", modes.classify("what's up", hour=23), "sleep")
+check("mode: daytime", modes.classify("what's up", hour=14), "companion")
+check("mode: asmr keyword", modes.classify("do some asmr"), "podcast")
+
+script = "A: Hello and welcome to the show.\nB: Great to be here.\n*noise*\nA: Let's dig in."
+turns = modes.parse_script(script)
+check("podcast parse", [(t["speaker"], t["text"]) for t in turns],
+      [("A", "Hello and welcome to the show."), ("B", "Great to be here."), ("A", "Let's dig in.")])
+check("podcast ignores junk", modes.parse_script("just a sentence"), [])
+check("sleep speed slow", modes.MODES["sleep"]["speed"] < 0.9, True)
 
 print(f"\npassed: {passed}  failed: {failed}")
 sys.exit(1 if failed else 0)

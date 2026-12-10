@@ -55,6 +55,18 @@ pocket_alba   STT 64ms → LLM 60ms → clause 73ms → TTS 46ms  = 243 ms
 sesame_turbo  STT 82ms → LLM 54ms → clause 31ms → TTS 130ms = 297 ms
 ```
 
+## Modes
+
+Pick one with a tap, or leave **Auto** on and Mia switches by itself from your
+words and the time of day:
+
+| Mode | What it does |
+|---|---|
+| **Companion** | Warm everyday friend. |
+| **Podcast** | Two-host episodes in Podcast studio — Waveform / Decoder / Vergecast / late-night styles, two different local voices. |
+| **Sleep** | Slow, quiet, question-free drifting for winding down. |
+| **Auto** | Chooses from context: "podcast" words, "can't sleep", or late-night hours. |
+
 ## Features
 
 - **Live call stage** — full-duplex audio, living orb, live captions, in-call

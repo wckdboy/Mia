@@ -79,8 +79,28 @@
             <button class="persona-pill" data-tone="calm">Calm ASMR</button>
             <button class="persona-pill" data-tone="clinical">Clinical</button>
           </div>
+          <div class="mode-pills" id="modePills">
+            <button class="mode-pill on" data-mode="companion">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 9 9 0 0 1-3.8-.8L3 21l1.9-5.1a8.4 8.4 0 1 1 16.1-4.4Z"/></svg>
+              Companion
+            </button>
+            <button class="mode-pill" data-mode="podcast">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/></svg>
+              Podcast
+            </button>
+            <button class="mode-pill" data-mode="sleep">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+              Sleep
+            </button>
+            <button class="mode-pill" data-mode="auto">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>
+              Auto
+            </button>
+          </div>
+          <div class="mode-hint" id="modeHint"></div>
           <div class="suggestions">
             <button class="suggestion" data-action="live">Start a live voice call &mdash; Mia speaks first</button>
+            <button class="suggestion" data-action="podcast">Make a two-host podcast about AI voice models</button>
             <button class="suggestion">What&rsquo;s the weather like in Copenhagen right now?</button>
             <button class="suggestion">Search the latest breakthroughs in local AI models.</button>
             <button class="suggestion">Tell me a surprising medical fact in two sentences.</button>
@@ -273,6 +293,42 @@
         <div id="voiceMetricsBox" class="metrics"></div>
         <div id="tracesBox" class="metrics"></div>
         <div id="metricsBox" class="metrics"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="sheet" id="podcastDialog">
+    <div class="sheet-inner">
+      <div class="sheet-head">
+        <h2>Podcast studio</h2>
+        <button class="icon-btn" id="closePodcast" aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="sheet-body">
+        <label class="field">Topic
+          <input class="inline" id="podcastTopic" placeholder="e.g. why local AI finally feels fast" autocomplete="off">
+        </label>
+        <label class="field">Style
+          <select class="inline" id="podcastStyle">
+            <option value="waveform">Waveform &middot; tech banter</option>
+            <option value="decoder">Decoder &middot; deep dive</option>
+            <option value="vergecast">Vergecast &middot; loose &amp; funny</option>
+            <option value="assistant">Late night &middot; soft ASMR</option>
+          </select>
+        </label>
+        <label class="field">Hosts
+          <span class="voice-row">
+            <select class="inline" id="podcastVoiceA"></select>
+            <select class="inline" id="podcastVoiceB"></select>
+          </span>
+        </label>
+        <button class="primary-btn" id="makePodcast">Generate episode</button>
+        <div class="podcast-player" id="podcastPlayer" hidden>
+          <audio id="podcastAudio" controls playsinline></audio>
+          <div class="podcast-script" id="podcastScript"></div>
+        </div>
+        <p class="muted" id="podcastStatus">Two local voices, written and spoken on this Mac.</p>
       </div>
     </div>
   </dialog>

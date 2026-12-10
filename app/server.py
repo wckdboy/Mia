@@ -8,6 +8,7 @@ iOS-first PWA, REST/SSE API, and full-duplex WebSocket (/ws/live) on one port.
 """
 
 import argparse
+from collections import OrderedDict
 import asyncio
 import json
 import os
@@ -26,6 +27,7 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket
 from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+import modes
 from pydantic import BaseModel
 
 from engines import (
@@ -84,6 +86,7 @@ SYSTEM_PROMPTS = {
         "Avoid questions, exclamation marks, lists and markdown. Never lecture or warn. "
         "Keep each reply to 2-4 short sentences."
     ),
+    "sleep": modes.sleep_prompt(),
     "clinical": (
         "You are Mia, a concise medical assistant speaking out loud. "
         "Answer in 1-4 short sentences unless the user asks for detail. "
@@ -238,6 +241,7 @@ class ChatRequest(BaseModel):
     max_tokens: int = 400
     temperature: float = 0.7
     tone: str = "warm"
+    mode: str = "companion"
     continuation: bool = False
     proactive_reason: Optional[str] = None
     regenerate: bool = False
@@ -398,6 +402,72 @@ def voice_metrics():
         "ROUND(AVG(e2e_ms)) AS avg_e2e_ms, ROUND(MIN(e2e_ms)) AS best_e2e_ms "
         "FROM voice_metrics"
     )
+
+
+PODCAST_CACHE: "OrderedDict[str, bytes]" = OrderedDict()
+
+
+class PodcastReq(BaseModel):
+    topic: str = ""
+    style: str = "waveform"
+    voice_a: str = ""
+    voice_b: str = ""
+
+
+@api.get("/api/modes")
+def list_modes():
+    return {"modes": modes.MODES, "styles": list(modes.PODCAST_STYLES), "auto": True}
+
+
+@api.post("/api/podcast")
+async def make_podcast(body: PodcastReq):
+    import asyncio
+
+    topic = body.topic.strip() or "a curious tech story"
+    style = body.style if body.style in modes.PODCAST_STYLES else "waveform"
+    voice_a = body.voice_a or modes.DEFAULT_VOICES["A"]
+    voice_b = body.voice_b or modes.DEFAULT_VOICES["B"]
+
+    def render():
+        msgs = [
+            {"role": "system", "content": modes.podcast_system_prompt(style, topic)},
+            {"role": "user", "content": f"Write the episode about: {topic}"},
+        ]
+        script = "".join(engines.stream_local(
+            DEFAULT_MODEL, f"podcast:{uuid.uuid4().hex}", msgs, max_tokens=900, temperature=0.9,
+        ))
+        turns = modes.parse_script(script)
+        if not turns:
+            return None
+        from text_utils import clean_for_speech as _clean
+        wavs = [engines.synthesize(_clean(t["text"], keep_paralinguistic=True),
+                                   voice_a if t["speaker"] == "A" else voice_b) for t in turns]
+        return turns, modes.stitch(wavs)
+
+    result = await asyncio.to_thread(render)
+    if not result:
+        raise HTTPException(500, "could not write a podcast script")
+    turns, wav = result
+    pid = uuid.uuid4().hex[:12]
+    PODCAST_CACHE[pid] = wav
+    while len(PODCAST_CACHE) > 3:
+        PODCAST_CACHE.popitem(last=False)
+    return {
+        "id": pid,
+        "topic": topic,
+        "style": style,
+        "turns": turns,
+        "audio_url": f"/api/podcast/{pid}.wav",
+        "bytes": len(wav),
+    }
+
+
+@api.get("/api/podcast/{pid}.wav")
+def podcast_audio(pid: str):
+    wav = PODCAST_CACHE.get(pid)
+    if not wav:
+        raise HTTPException(404, "podcast expired")
+    return Response(content=wav, media_type="audio/wav")
 
 
 @api.get("/api/traces")
@@ -835,7 +905,15 @@ async def chat(body: ChatRequest):
     history = db.q(
         "SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id", (conv["id"],)
     )
-    sys_prompt = SYSTEM_PROMPTS.get(body.tone, SYSTEM_PROMPT)
+    mode = body.mode if body.mode in modes.MODES or body.mode == "auto" else "companion"
+    if mode == "auto":
+        mode = modes.classify(text or (history[-1]["content"] if history else ""))
+    tone = body.tone
+    if mode == "sleep":
+        tone = "sleep"
+    elif mode == "podcast":
+        tone = "grok"
+    sys_prompt = SYSTEM_PROMPTS.get(tone, SYSTEM_PROMPT)
     sys_prompt += time_of_day_context()
     sys_prompt += memory_context(db)
     if body.tools:
@@ -975,13 +1053,16 @@ async def chat(body: ChatRequest):
                             )
             loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
 
+    queue.put_nowait(("mode", mode))
     threading.Thread(target=worker, daemon=True).start()
 
     async def events():
         try:
             while True:
                 kind, payload = await queue.get()
-                if kind == "delta":
+                if kind == "mode":
+                    yield f"data: {json.dumps({'type': 'mode', 'mode': payload})}\n\n"
+                elif kind == "delta":
                     yield f"data: {json.dumps({'type': 'delta', 'text': payload})}\n\n"
                 elif kind == "status":
                     yield f"data: {json.dumps({'type': 'status', 'label': payload})}\n\n"

@@ -80,6 +80,7 @@ function loadSettings() {
     theme: "dark",
     language: "auto",
     tone: "warm",
+    mode: "companion",
     ambience: "off",
     ambienceVol: 0.12,
   };
@@ -613,6 +614,9 @@ async function send(opts = {}) {
         textEl.textContent = full;
         scrollBottom();
         bufferForSpeech(ev.text, bubble);
+      } else if (ev.type === "mode") {
+        state.turnMode = ev.mode;
+        applyModeVisual(ev.mode);
       } else if (ev.type === "status") {
         const st = document.createElement("div");
         st.className = "tool-status";
@@ -667,6 +671,7 @@ async function streamChat(convId, text, continuation, regenerate, signal, onEven
       regenerate,
       tone: state.settings.tone,
       voice: state.settings.voice,
+      mode: state.settings.mode,
     }),
   });
   if (!res.ok || !res.body) throw new Error(`chat failed (${res.status})`);
@@ -982,7 +987,8 @@ function sendLiveConfig() {
     voice: state.settings.voice,
     language: state.settings.language,
     tone: state.settings.tone,
-    speed: Number(state.settings.speed),
+    mode: state.settings.mode,
+    speed: state.settings.mode === "sleep" ? Math.min(Number(state.settings.speed), 0.85) : Number(state.settings.speed),
     model: state.conv.model || state.defaultModel,
     provider_id: state.conv.provider_id || null,
     tools: true,
@@ -2373,6 +2379,12 @@ function bindUI() {
     });
   });
 
+  $$(".mode-pill").forEach((b) => {
+    b.addEventListener("click", () => setMode(b.dataset.mode));
+  });
+  $("#closePodcast").addEventListener("click", () => $("#podcastDialog").close());
+  $("#makePodcast").addEventListener("click", generatePodcast);
+
   $("#liveCamBtn").addEventListener("click", toggleLiveCamera);
   $("#liveSnapBtn").addEventListener("click", snapLiveCamera);
   $("#liveCamFlip").addEventListener("click", flipLiveCamera);
@@ -2533,7 +2545,97 @@ function bindUI() {
   });
 
   syncChips();
+  $$(".mode-pill").forEach((b) => b.classList.toggle("on", b.dataset.mode === (state.settings.mode || "companion")));
+  $("#modeHint").textContent = MODE_HINTS[state.settings.mode || "companion"] || "";
+  applyModeVisual(state.settings.mode || "companion");
   autoGrow();
+}
+
+
+/* ---------------------------------------------------------------- modes */
+
+const MODE_HINTS = {
+  companion: "Everyday friend: warm, quick, a little playful.",
+  podcast: "Two hosts, one topic. Use Podcast studio for a full episode.",
+  sleep: "Slow, quiet, no questions. Good for winding down.",
+  auto: "Mia picks from your words and the time of day.",
+};
+
+function setMode(mode) {
+  state.settings.mode = mode;
+  saveSettings();
+  $$(".mode-pill").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+  $("#modeHint").textContent = MODE_HINTS[mode] || "";
+  applyModeVisual(mode);
+  toast(`Mode: ${mode[0].toUpperCase()}${mode.slice(1)}`);
+  if (mode === "sleep" && state.settings.tone !== "sleep") {
+    state.settings.tone = "sleep";
+    saveSettings();
+  } else if (mode === "companion" && state.settings.tone === "sleep") {
+    state.settings.tone = "warm";
+    saveSettings();
+  }
+  if (live.active) sendLiveConfig();
+}
+
+function applyModeVisual(mode) {
+  document.body.classList.toggle("mode-sleep", mode === "sleep");
+  const stage = $("#liveStage");
+  if (stage) stage.dataset.mode = mode || "companion";
+}
+
+/* -------------------------------------------------------------- podcast */
+
+async function openPodcast() {
+  $("#podcastDialog").showModal();
+  const selA = $("#podcastVoiceA");
+  const selB = $("#podcastVoiceB");
+  if (!selA.options.length) {
+    try {
+      const voices = await api("/api/voices");
+      const list = (voices.voices || voices || []).filter((v) => v.id || v.key);
+      const opts = list.map((v) => `<option value="${v.id || v.key}">${v.label || v.name || v.id}</option>`).join("");
+      selA.innerHTML = opts; selB.innerHTML = opts;
+      selA.value = "sesame_turbo";
+      selB.value = "pocket_marius";
+    } catch {}
+  }
+  $("#modeHint").textContent = MODE_HINTS.podcast;
+}
+
+async function generatePodcast() {
+  const topic = $("#podcastTopic").value.trim() || "why local AI finally feels fast";
+  const btn = $("#makePodcast");
+  const status = $("#podcastStatus");
+  btn.disabled = true;
+  status.textContent = "Writing the episode\u2026";
+  try {
+    const r = await fetch("/api/podcast", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        topic,
+        style: $("#podcastStyle").value,
+        voice_a: $("#podcastVoiceA").value,
+        voice_b: $("#podcastVoiceB").value,
+      }),
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    const data = await r.json();
+    const audio = $("#podcastAudio");
+    audio.src = data.audio_url;
+    $("#podcastPlayer").hidden = false;
+    $("#podcastScript").innerHTML = data.turns
+      .map((t) => `<div class="podcast-turn"><b>Host ${t.speaker}</b>${escapeHtml(t.text)}</div>`)
+      .join("");
+    status.textContent = `${data.turns.length} turns - ${Math.round(data.bytes / 48000)}s of audio`;
+    audio.play().catch(() => {});
+    toast("Episode ready");
+  } catch (e) {
+    status.textContent = `Failed: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function syncChips() {

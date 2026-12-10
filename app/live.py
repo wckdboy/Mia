@@ -177,6 +177,8 @@ async def handle_live_socket(
         speed = float(cfg.get("speed") or 1.0)
         if tone == "calm":
             speed = min(speed, 0.9)
+        elif tone == "sleep":
+            speed = min(speed, 0.85)
         lang_cfg = str(cfg.get("language") or "auto")
         speak_lang = lang_cfg if lang_cfg in ("en", "da") else detected_lang
         use_tools = bool(cfg.get("tools", True))

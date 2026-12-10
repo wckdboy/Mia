@@ -14,6 +14,8 @@ code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/health"); check "health
 curl -s "$BASE/api/health" | grep -q '"medgemma":true' && ok "models loaded" || bad "models loaded"
 code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/"); check "PWA shell" "$code" 200
 code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/manifest.webmanifest"); check "manifest" "$code" 200
+code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/modes"); check "modes" "$code" 200
+code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/podcast/nope.wav"); check "missing podcast 404" "$code" 404
 
 CID=$(curl -s -X POST "$BASE/api/conversations" -H 'Content-Type: application/json' -d '{}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
 [ -n "$CID" ] && ok "create conversation" || bad "create conversation"
