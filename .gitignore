@@ -1,6 +1,7 @@
 .venv/
 models/
 app/medvoice.db*
+app/voices/
 app/.secret.key
 __pycache__/
 *.pyc
@@ -8,3 +9,6 @@ __pycache__/
 .agents/evidence/
 .eng-evidence/
 .worktrees/
+
+# downloaded episodes, separated voices, runtime casts
+data/

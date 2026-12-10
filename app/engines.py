@@ -299,19 +299,25 @@ class Engines:
             m = load_tts(str(CHATTERBOX_TURBO_PATH))
             if SESAME_PROMPT_WAV.exists():
                 m.prepare_conditionals(str(SESAME_PROMPT_WAV))
-                self.tts_turbo_conds["sesame"] = m.conds
+                # Chatterbox stores conditionals on the private `_conds`; the
+                # public `conds` attribute is a separate (always None) field and
+                # generate()/stream_generate() both read `_conds`. Caching `conds`
+                # silently made every cloned voice reuse the last prepared
+                # reference.
+                self.tts_turbo_conds["sesame"] = m._conds
                 self.tts_turbo_active_ref = "sesame"
             self.tts_turbo = m
             log(f"  Sesame Turbo voice ready in {time.time() - t:.1f}s")
         if self.tts_turbo is None:
             return None
         if ref_key != self.tts_turbo_active_ref:
-            if ref_key in self.tts_turbo_conds:
-                self.tts_turbo.conds = self.tts_turbo_conds[ref_key]
+            cached = self.tts_turbo_conds.get(ref_key)
+            if cached is not None:
+                self.tts_turbo._conds = cached
                 self.tts_turbo_active_ref = ref_key
             elif ref_path and ref_path.exists():
                 self.tts_turbo.prepare_conditionals(str(ref_path))
-                self.tts_turbo_conds[ref_key] = self.tts_turbo.conds
+                self.tts_turbo_conds[ref_key] = self.tts_turbo._conds
                 self.tts_turbo_active_ref = ref_key
         return self.tts_turbo
 
@@ -328,8 +334,8 @@ class Engines:
     def save_custom_voice(self, name: str, audio_bytes: bytes, filename: str = "sample.webm") -> dict:
         clean_name = re.sub(r"[^\w\s\-æøåÆØÅ]", "", (name or "My Voice")).strip()[:36] or "Custom Voice"
         arr = _decode_to_float16k(audio_bytes, filename)
-        if arr.size < 16000:  # < 1 second
-            raise ValueError("Voice sample must be at least 1 second long (5-12s recommended).")
+        if arr.size < int(4.8 * 16000):  # Chatterbox refuses prompts <= 5 s
+            raise ValueError("Voice sample must be at least 5 seconds long (5-12s recommended).")
         # Cap at 18 seconds for clean fast conditioning
         arr = arr[: 16000 * 18]
         CUSTOM_VOICES_DIR.mkdir(parents=True, exist_ok=True)

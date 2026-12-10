@@ -124,7 +124,7 @@ async function boot() {
   applyTheme();
   bindUI();
   checkHealth();
-  await Promise.all([loadProviders(), loadConversations(), loadModels(), loadVoices()]);
+  await Promise.all([loadProviders(), loadConversations(), loadModels(), loadVoices(), loadCasts()]);
   renderModelSelect();
   renderVoiceOptions();
   if (state.convs.length) await openConversation(state.convs[0].id);
@@ -2678,15 +2678,66 @@ function applyModeVisual(mode) {
 
 /* -------------------------------------------------------------- podcast */
 
+async function loadCasts() {
+  const sel = $("#podcastCast");
+  if (!sel) return;
+  try {
+    const d = await api("/api/casts");
+    const casts = (d && d.casts) || {};
+    const cur = sel.value || localStorage.getItem("mia.podcast.cast") || "";
+    sel.innerHTML = Object.entries(casts)
+      .map(([id, c]) => {
+        const names = (c.hosts || []).map((h) => h.name).join(", ");
+        return `<option value="${escapeHtml(id)}">${escapeHtml(c.label)}${names ? " · " + escapeHtml(names) : ""}</option>`;
+      })
+      .join("");
+    if (casts[cur]) sel.value = cur;
+  } catch {}
+}
+
+async function loadRecentPodcasts() {
+  const box = $("#podcastRecent");
+  const list = $("#podcastRecentList");
+  if (!box || !list) return;
+  try {
+    const d = await api("/api/podcasts?limit=8");
+    const eps = (d && d.episodes) || [];
+    box.hidden = !eps.length;
+    list.innerHTML = eps
+      .map((e) => `<button class="recent-ep" data-url="${escapeHtml(e.audio_url)}" data-id="${escapeHtml(e.id)}">
+        <b>${escapeHtml(e.topic || "episode")}</b>
+        <span>${escapeHtml(e.cast_label || "")} · ${Math.round((e.bytes || 0) / 48000)}s</span></button>`)
+      .join("");
+    list.querySelectorAll(".recent-ep").forEach((btn) =>
+      btn.addEventListener("click", () => openRecentEpisode(btn.dataset.url, btn.dataset.id)));
+  } catch {}
+}
+
+async function openRecentEpisode(url, id) {
+  $("#podcastPlayer").hidden = false;
+  const audio = $("#podcastAudio");
+  audio.src = url;
+  drawPodcastWave(url);
+  try {
+    const m = await api(`/api/podcast/${id}`);
+    $("#podcastScript").innerHTML = (m.turns || [])
+      .map((t) => `<div class="podcast-turn"><b>${escapeHtml(t.speaker)}</b>${escapeHtml(t.text)}</div>`)
+      .join("");
+    $("#podcastStatus").textContent = `${m.cast_label || ""} · ${(m.turns || []).length} turns`;
+  } catch {}
+  audio.play().catch(() => {});
+}
+
 async function openPodcast() {
   $("#podcastDialog").showModal();
+  await Promise.all([loadCasts(), loadRecentPodcasts()]);
   const selA = $("#podcastVoiceA");
   const selB = $("#podcastVoiceB");
   if (!selA.options.length) {
     try {
-      const voices = await api("/api/voices");
-      const list = (voices.voices || voices || []).filter((v) => v.id || v.key);
-      const opts = list.map((v) => `<option value="${v.id || v.key}">${v.label || v.name || v.id}</option>`).join("");
+      const v = await api("/api/voices");
+      const list = [...(v.en || []), ...(v.da || []), ...(v.custom || [])];
+      const opts = list.map((x) => `<option value="${x.id}">${escapeHtml(x.label || x.name || x.id)}</option>`).join("");
       selA.innerHTML = opts; selB.innerHTML = opts;
       selA.value = "sesame_turbo";
       selB.value = "pocket_marius";
@@ -2708,7 +2759,7 @@ async function generatePodcast() {
       body: JSON.stringify({
         topic,
         style: $("#podcastStyle").value,
-        cast: $("#podcastCast").value,
+        cast: (localStorage.setItem("mia.podcast.cast", $("#podcastCast").value) || $("#podcastCast").value),
         voice_a: $("#podcastVoiceA").value,
         voice_b: $("#podcastVoiceB").value,
       }),
@@ -2724,6 +2775,7 @@ async function generatePodcast() {
       .join("");
     status.textContent = `${data.cast_label || "Two hosts"} - ${data.turns.length} turns - ${Math.round(data.bytes / 48000)}s of audio`;
     audio.play().catch(() => {});
+    loadRecentPodcasts();
     toast("Episode ready");
   } catch (e) {
     status.textContent = `Failed: ${e.message}`;

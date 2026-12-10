@@ -7,9 +7,11 @@ picks between them from the text and the time of day.
 from __future__ import annotations
 
 import io
+import json
 import re
 import wave
 from datetime import datetime
+from pathlib import Path
 from typing import Iterable, Optional
 
 MODES = {
@@ -106,8 +108,71 @@ PODCAST_CASTS = {
 }
 
 
+# Casts created at runtime (e.g. cloned from a downloaded podcast) live in
+# data/casts.json so they survive restarts and never edit source code.
+CASTS_FILE = Path(__file__).resolve().parent.parent / "data" / "casts.json"
+_CAST_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
+
+
+def _custom_casts() -> dict:
+    try:
+        raw = json.loads(CASTS_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for cid, c in raw.items():
+        if not _CAST_ID.match(str(cid)) or not isinstance(c, dict):
+            continue
+        hosts = c.get("hosts")
+        if isinstance(hosts, list) and hosts and all(isinstance(h, dict) and h.get("name") for h in hosts):
+            out[cid] = {"label": str(c.get("label") or cid), "hosts": hosts, "custom": True}
+    return out
+
+
+def all_casts() -> dict:
+    out = {k: dict(v, custom=False) for k, v in PODCAST_CASTS.items()}
+    out.update(_custom_casts())
+    return out
+
+
 def cast_hosts(cast: str = "duo") -> list[dict]:
-    return PODCAST_CASTS.get(cast, PODCAST_CASTS["duo"])["hosts"]
+    casts = all_casts()
+    return casts.get(cast, casts["duo"])["hosts"]
+
+
+def save_cast(cast_id: str, label: str, hosts: list[dict]) -> dict:
+    if not _CAST_ID.match(str(cast_id or "")):
+        raise ValueError("cast id must be 2-32 chars: a-z 0-9 _ -")
+    clean = []
+    for h in hosts or []:
+        name = str(h.get("name") or "").strip()[:32]
+        voice = str(h.get("voice") or "").strip()
+        if not name or not voice:
+            continue
+        entry = {"name": name, "voice": voice}
+        for key in ("vibe", "f0", "rate", "speed", "seconds", "purity", "sample"):
+            if h.get(key) not in (None, ""):
+                entry[key] = h[key]
+        clean.append(entry)
+    if not clean:
+        raise ValueError("a cast needs at least one host with a name and voice")
+    data = _custom_casts()
+    data[cast_id] = {"label": (label or cast_id)[:64], "hosts": clean}
+    CASTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CASTS_FILE.write_text(json.dumps(data, indent=2) + "\n")
+    return {"id": cast_id, "label": (label or cast_id)[:64], "hosts": clean, "custom": True}
+
+
+def delete_cast(cast_id: str) -> bool:
+    data = _custom_casts()
+    if cast_id not in data:
+        return False
+    data.pop(cast_id)
+    CASTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CASTS_FILE.write_text(json.dumps(data, indent=2) + "\n")
+    return True
 
 _SLEEP_WORDS = re.compile(
     r"\b(can'?t sleep|insomnia|sleep|bed|tired|exhausted|sleepy|night|nightmare|"

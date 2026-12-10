@@ -40,6 +40,18 @@ ms=$(( (end-start)/1000000 )); echo "  ..   chat turn took ${ms} ms"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "$BASE/api/conversations/$CID" -H 'Content-Type: application/json' -d '{"title":"smoke"}'); check "patch conversation" "$code" 200
 code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$BASE/api/conversations/$CID"); check "delete conversation" "$code" 200
 
+# casts: built-ins listed, runtime cast round-trips, bad id rejected
+code=$(curl -s -o /tmp/mia_casts.json -w '%{http_code}' "$BASE/api/casts"); check "casts list" "$code" 200
+grep -q '"waveform"' /tmp/mia_casts.json && ok "waveform cast listed" || bad "waveform cast listed"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/casts" -H 'Content-Type: application/json' \
+  -d '{"id":"smoke-cast","label":"Smoke","hosts":[{"name":"A","voice":"sesame_turbo"},{"name":"B","voice":"pocket_marius"}]}')
+check "cast create" "$code" 200
+grep -q '"smoke-cast"' <(curl -s "$BASE/api/casts") && ok "cast persisted" || bad "cast persisted"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/casts" -H 'Content-Type: application/json' \
+  -d '{"id":"Bad Id!","label":"x","hosts":[{"name":"A","voice":"v"}]}')
+check "cast invalid id" "$code" 400
+code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$BASE/api/casts/smoke-cast"); check "cast delete" "$code" 200
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

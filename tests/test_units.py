@@ -193,5 +193,30 @@ check("cast parse named", [(t["speaker"], t["text"]) for t in named],
       [("Marques", "Welcome back."), ("David", "Great to be here."), ("Andrew", "Hi.")])
 check("cast prompt lists hosts", all(n in modes.podcast_system_prompt("waveform", "x", cast) for n in names), True)
 
+# runtime casts (cloned from a real podcast) round-trip through data/casts.json
+import tempfile
+from pathlib import Path as _P
+_orig_casts = modes.CASTS_FILE
+with tempfile.TemporaryDirectory() as td:
+    modes.CASTS_FILE = _P(td) / "casts.json"
+    built = modes.save_cast("cloned", "Cloned hosts", [
+        {"name": "Ama", "voice": "custom:aaa111", "f0": 112, "vibe": "deep"},
+        {"name": "Nell", "voice": "custom:bbb222", "f0": 188},
+    ])
+    check("cast saved hosts", [h["name"] for h in built["hosts"]], ["Ama", "Nell"])
+    check("cast visible in all_casts", "cloned" in modes.all_casts(), True)
+    check("cast resolves hosts", [h["voice"] for h in modes.cast_hosts("cloned")],
+          ["custom:aaa111", "custom:bbb222"])
+    check("cast survives reload", modes.all_casts()["cloned"]["label"], "Cloned hosts")
+    try:
+        modes.save_cast("Bad Id!", "x", [{"name": "A", "voice": "v"}])
+        check("cast id rejected", True, False)
+    except ValueError:
+        check("cast id rejected", True, True)
+    check("cast deleted", modes.delete_cast("cloned"), True)
+    check("cast gone", "cloned" in modes.all_casts(), False)
+    check("builtin still there", [h["name"] for h in modes.cast_hosts("waveform")][0], "Marques")
+modes.CASTS_FILE = _orig_casts
+
 print(f"\npassed: {passed}  failed: {failed}")
 sys.exit(1 if failed else 0)

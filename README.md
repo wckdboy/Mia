@@ -67,6 +67,34 @@ words and the time of day:
 | **Sleep** | Slow, quiet, question-free drifting for winding down. |
 | **Auto** | Chooses from context: "podcast" words, "can't sleep", or late-night hours. |
 
+## Infinite podcast: clone a podcast you love
+
+`tools/` turns any podcast episode into a cast of cloned voices, then writes new
+episodes with them forever — all locally.
+
+```bash
+./tools/infinite.sh --episodes 2 --k 5 \
+    --names "Ellis,Adam,Andrew,David,Marques" \
+    --episode "why local AI finally feels instant"
+```
+
+| step | tool | time |
+|---|---|---|
+| download 2 episodes (feed, clean master) | `feed_dl.py` | ~2 min |
+| separate the speakers (ECAPA + k-means) | `diarize.py` | ~13 min |
+| name the clusters from their intros | `identify_hosts.py` | ~35 s |
+| clone each voice + save the cast | `infinite_cast.py` | ~40 s |
+| write and render an episode | `/api/podcast` | ~45 s for 84 s of audio |
+
+Casts appear in the studio's **Cast** picker and in `GET /api/casts`;
+rendered episodes are kept under `data/podcasts/` and listed in the studio's
+**Recent episodes** panel and `GET /api/podcasts`, so they survive restarts.
+Speaker separation is measurement-driven: `manifest.json` records each
+speaker's pitch, purity and clip scores, and `identify_hosts.py` names them
+from self-introductions in the audio. Every clone is then verified by
+speaker-embedding similarity against all sources — the current Waveform five
+match 5/5 (pitch within 6–16% of source). See [tools/README.md](tools/README.md).
+
 ## Features
 
 - **Live call stage** — full-duplex audio, living orb, live captions, in-call

@@ -12,6 +12,7 @@ from collections import OrderedDict
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -405,6 +406,26 @@ def voice_metrics():
 
 
 PODCAST_CACHE: "OrderedDict[str, bytes]" = OrderedDict()
+PODCAST_DIR = Path("data/podcasts")
+
+
+def _store_podcast(pid: str, wav: bytes, meta: dict) -> None:
+    PODCAST_CACHE[pid] = wav
+    while len(PODCAST_CACHE) > 3:
+        PODCAST_CACHE.popitem(last=False)
+    try:
+        PODCAST_DIR.mkdir(parents=True, exist_ok=True)
+        (PODCAST_DIR / f"{pid}.wav").write_bytes(wav)
+        (PODCAST_DIR / f"{pid}.json").write_text(json.dumps(meta, indent=2) + "\n")
+    except OSError:
+        pass
+
+
+def _podcast_meta(pid: str) -> Optional[dict]:
+    try:
+        return json.loads((PODCAST_DIR / f"{pid}.json").read_text())
+    except (OSError, ValueError):
+        return None
 
 
 class PodcastReq(BaseModel):
@@ -420,9 +441,38 @@ def list_modes():
     return {
         "modes": modes.MODES,
         "styles": list(modes.PODCAST_STYLES),
-        "casts": {k: {"label": v["label"], "hosts": v["hosts"]} for k, v in modes.PODCAST_CASTS.items()},
+        "casts": {k: {"label": v["label"], "hosts": v["hosts"], "custom": bool(v.get("custom"))}
+                  for k, v in modes.all_casts().items()},
         "auto": True,
     }
+
+
+class CastReq(BaseModel):
+    id: str
+    label: str = ""
+    hosts: list[dict]
+
+
+@api.get("/api/casts")
+def list_casts():
+    return {"casts": {k: {"label": v["label"], "hosts": v["hosts"],
+                          "custom": bool(v.get("custom"))}
+                      for k, v in modes.all_casts().items()}}
+
+
+@api.post("/api/casts")
+def create_cast(body: CastReq):
+    try:
+        return modes.save_cast(body.id, body.label, body.hosts)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@api.delete("/api/casts/{cast_id}")
+def remove_cast(cast_id: str):
+    if not modes.delete_cast(cast_id):
+        raise HTTPException(404, "no such cast")
+    return {"deleted": cast_id}
 
 
 @api.post("/api/podcast")
@@ -431,14 +481,16 @@ async def make_podcast(body: PodcastReq):
 
     topic = body.topic.strip() or "a curious tech story"
     style = body.style if body.style in modes.PODCAST_STYLES else "waveform"
-    cast = body.cast if body.cast in modes.PODCAST_CASTS else "duo"
+    casts = modes.all_casts()
+    cast = body.cast if body.cast in casts else "duo"
     hosts = modes.cast_hosts(cast)
-    by_name = {h["name"]: h["voice"] for h in hosts}
+    # per-host voice + pace, so a cast can carry each speaker's cadence
+    by_name = {h["name"]: (h["voice"], float(h.get("speed") or 1.0)) for h in hosts}
     if cast == "duo":
         if body.voice_a:
-            by_name[hosts[0]["name"]] = body.voice_a
+            by_name[hosts[0]["name"]] = (body.voice_a, by_name[hosts[0]["name"]][1])
         if body.voice_b:
-            by_name[hosts[1]["name"]] = body.voice_b
+            by_name[hosts[1]["name"]] = (body.voice_b, by_name[hosts[1]["name"]][1])
 
     def render():
         msgs = [
@@ -454,8 +506,9 @@ async def make_podcast(body: PodcastReq):
         from text_utils import clean_for_speech as _clean
         wavs = []
         for t in turns:
-            voice = by_name.get(t["speaker"], hosts[0]["voice"])
-            wavs.append(engines.synthesize(_clean(t["text"], keep_paralinguistic=True), voice))
+            voice, speed = by_name.get(t["speaker"], (hosts[0]["voice"], 1.0))
+            wavs.append(engines.synthesize(_clean(t["text"], keep_paralinguistic=True),
+                                            voice, speed=speed))
         return turns, modes.stitch(wavs)
 
     result = await asyncio.to_thread(render)
@@ -463,16 +516,24 @@ async def make_podcast(body: PodcastReq):
         raise HTTPException(500, "could not write a podcast script")
     turns, wav = result
     pid = uuid.uuid4().hex[:12]
-    PODCAST_CACHE[pid] = wav
-    while len(PODCAST_CACHE) > 3:
-        PODCAST_CACHE.popitem(last=False)
+    meta = {
+        "id": pid,
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "topic": topic,
+        "style": style,
+        "turns": turns,
+        "cast": cast,
+        "cast_label": casts[cast]["label"],
+        "hosts": hosts,
+    }
+    _store_podcast(pid, wav, meta)
     return {
         "id": pid,
         "topic": topic,
         "style": style,
         "turns": turns,
         "cast": cast,
-        "cast_label": modes.PODCAST_CASTS[cast]["label"],
+        "cast_label": casts[cast]["label"],
         "hosts": hosts,
         "audio_url": f"/api/podcast/{pid}.wav",
         "bytes": len(wav),
@@ -481,10 +542,56 @@ async def make_podcast(body: PodcastReq):
 
 @api.get("/api/podcast/{pid}.wav")
 def podcast_audio(pid: str):
+    if not re.fullmatch(r"[a-f0-9]{6,32}", pid):
+        raise HTTPException(404, "no such episode")
     wav = PODCAST_CACHE.get(pid)
     if not wav:
-        raise HTTPException(404, "podcast expired")
+        try:
+            wav = (PODCAST_DIR / f"{pid}.wav").read_bytes()
+        except OSError:
+            raise HTTPException(404, "no such episode") from None
+        PODCAST_CACHE[pid] = wav
     return Response(content=wav, media_type="audio/wav")
+
+
+@api.get("/api/podcasts")
+def list_podcasts(limit: int = 24):
+    out = []
+    if PODCAST_DIR.exists():
+        files = sorted(PODCAST_DIR.glob("*.json"),
+                       key=lambda f: f.stat().st_mtime, reverse=True)[:max(1, min(limit, 200))]
+        for f in files:
+            try:
+                m = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            wav = f.with_suffix(".wav")
+            out.append({"id": m.get("id", f.stem), "topic": m.get("topic", ""),
+                        "cast": m.get("cast", ""), "cast_label": m.get("cast_label", ""),
+                        "created": m.get("created", ""), "turns": len(m.get("turns", [])),
+                        "bytes": wav.stat().st_size if wav.exists() else 0,
+                        "audio_url": f"/api/podcast/{m.get('id', f.stem)}.wav"})
+    return {"episodes": out}
+
+
+@api.get("/api/podcast/{pid}")
+def podcast_meta(pid: str):
+    m = _podcast_meta(pid)
+    if not m:
+        raise HTTPException(404, "no such episode")
+    return m
+
+
+@api.post("/api/transcribe")
+async def transcribe_audio(file: UploadFile = File(...), language: str = Form("auto")):
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "empty audio")
+    try:
+        text = await asyncio.to_thread(engines.transcribe, data, file.filename or "audio.wav", language)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, str(e)) from e
+    return {"text": (text or "").strip()}
 
 
 @api.get("/api/traces")
