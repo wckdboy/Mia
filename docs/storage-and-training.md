@@ -178,7 +178,8 @@ cheaper — only use it when you are sweeping hyperparameters.
   small but CPU-bound in the dataloader; caching removes the bottleneck and
   makes steps 10–30% faster.
 - Feed `text_tagged` (`[laugh]`, `[sigh]`, `[breath]`, `[pause]`, `[filler]`)
-  rather than plain `text`; the tags are ~1,874 of 10,357 clips today and grow
+  rather than plain `text`; the tags are 1,779 of 10,357 clips today (gasp/sigh/
+  laugh thresholds at 0.2/0.17/0.17) and grow
   with the corpus. Keep `nonverbal` timing in the sample JSON so you can drop
   low-confidence events (`score < 0.2`) if the model starts laughing at the
   wrong moments. Prompt with the same tags at inference.
