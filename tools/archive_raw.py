@@ -111,8 +111,8 @@ def main() -> int:
 
     wavs = sorted(root.glob("*.wav"))
     if not wavs:
-        print("no WAVs to archive", file=sys.stderr)
-        return 2
+        print("no WAVs to archive; nothing to do")
+        return 0
     ext = ".flac" if args.codec == "flac" else ".opus"
 
     def work(src: Path) -> dict:

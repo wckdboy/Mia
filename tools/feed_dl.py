@@ -26,6 +26,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import httpx
+import soundfile as sf
 
 FEED = "https://feeds.megaphone.fm/STU4418364045"
 
@@ -145,15 +146,16 @@ def main() -> int:
     for it in picked:
         stem = f"{it['date']}_{slug(it['title'])}"
         dst = out / f"{stem}.wav"
-        if it["guid"] in done and not args.force and dst.exists():
-            print(f"skip (archived): {it['title']}", flush=True)
-            total += dst.stat().st_size / 48000
-            continue
-        if it["guid"] in done and not args.force:
-            print(f"skip (archived): {it['title']}", flush=True)
-        if dst.exists() and not args.force:
-            print(f"skip (exists): {dst.name}", flush=True)
-            total += dst.stat().st_size / 48000
+        # an archived episode may be FLAC/Opus now; do not re-download it
+        present = [p for p in (dst, dst.with_suffix(".flac"), dst.with_suffix(".opus"))
+                   if p.exists()]
+        if present and not args.force:
+            why = "archived" if it["guid"] in done else "exists"
+            print(f"skip ({why}): {dst.name}", flush=True)
+            try:
+                total += sf.info(str(present[0])).duration
+            except Exception:  # noqa: BLE001
+                total += present[0].stat().st_size / 48000
             continue
         (out / f"{stem}.wav.part").unlink(missing_ok=True)
         tmp = out / f"{stem}.mp3"

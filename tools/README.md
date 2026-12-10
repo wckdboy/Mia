@@ -204,7 +204,10 @@ archive_raw.py  →  pack_dataset.py  →  sync_dataset.sh
 ```
 
 ```bash
-# lossless 43% smaller; verifies duration before deleting each WAV
+# the whole batch in one command (PUSH=1 also uploads)
+tools/collect.sh 40
+
+# or step by step; lossless ~35% smaller, verifies before deleting each WAV
 .venv/bin/python tools/archive_raw.py --dir data/waveform --jobs 2
 
 # sort/build from the FLAC archive (SoundFile reads it directly)
