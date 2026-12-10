@@ -47,7 +47,7 @@ original and symlinks it back, so every tool keeps using `data/...` and
 data/waveform   -> /Volumes/Anaut/mia/waveform   # FLAC episode archive
 data/packed     -> /Volumes/Anaut/mia/packed     # WebDataset shards
 models/<big>    -> /Volumes/Anaut/mia/models/... # 30B/27B/CSM weights, 46 GB
-~/.cache/huggingface/hub/models--...Qwen4-35B... # unused, 32 GB
+~/.cache/huggingface/hub/blobs -> .../hf-cache/blobs  # shared HF store, 31 GB
 ```
 
 `data/dataset` and `data/hosts` (the labelled corpus, 5.5 GB) stay internal:

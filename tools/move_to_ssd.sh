@@ -49,8 +49,8 @@ move() {  # move <src> <dst-dir>
 }
 
 echo "== corpus -> $SSD"
-move data/waveform "$SSD/waveform"
-move data/packed "$SSD/packed"
+move data/waveform "$SSD"
+move data/packed "$SSD"
 
 echo "== model weights -> $SSD"
 for m in qwen3-30b-a3b-4bit medgemma-27b-text-it-4bit csm-1b \
@@ -58,13 +58,15 @@ for m in qwen3-30b-a3b-4bit medgemma-27b-text-it-4bit csm-1b \
   [ -d "models/$m" ] && move "models/$m" "$SSD/models"
 done
 
-echo "== unused Hugging Face cache -> $SSD"
+# Hugging Face keeps the real bytes in hub/blobs and points every snapshot at
+# them, so moving one model dir only moves symlinks. Move the blob store once
+# and symlink it back; every model in the cache keeps working.
+echo "== Hugging Face blob store -> $SSD"
 hub="$HOME/.cache/huggingface/hub"
-for m in models--mlx-community--Qwen4-35B-A3B-4bit \
-         models--kyutai--moshiko-pytorch-bf16; do
-  [ -d "$hub/$m" ] && move "$hub/$m" "$SSD/hf-cache"
-done
+if [ -d "$hub/blobs" ] && [ ! -L "$hub/blobs" ]; then
+  move "$hub/blobs" "$SSD/hf-cache"
+fi
 
 echo "== check"
 df -h / | tail -1
-du -sh data/waveform data/packed models 2>/dev/null || true
+du -shL data/waveform data/packed models 2>/dev/null || true

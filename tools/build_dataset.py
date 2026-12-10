@@ -184,7 +184,7 @@ def describe_speaker(agg: dict, named_by_evidence: bool) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--speakers", default="data/speakers_all",
+    ap.add_argument("--speakers", default="data/hosts",
                     help="dir with manifest.json from tools/diarize.py")
     ap.add_argument("--out", default="dataset")
     ap.add_argument("--names", default="Marques,David,Andrew,Adam,Ellis",
