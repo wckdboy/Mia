@@ -258,6 +258,16 @@ tools/sync_dataset.sh check
 
 `pack_dataset.py --verify DIR` re-hashes every shard against the manifest, on
 any machine, without the original dataset. `archive_raw.py --verify` does the
-same for the episode archive. See
+same for the episode archive.
+
+On a Mac mini with a small internal disk, keep the heavy reconstructible parts
+on an external SSD and symlink them back:
+
+```bash
+SSD=/Volumes/Anaut/mia tools/move_to_ssd.sh   # copies, verifies, symlinks
+```
+
+It moves `data/waveform`, `data/packed`, the large model weights and the unused
+Hugging Face cache; `data/dataset` (the labels) stays internal. See
 [docs/storage-and-training.md](../docs/storage-and-training.md) for the storage
 costs and the H100 finetuning recipe.

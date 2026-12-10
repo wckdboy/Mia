@@ -38,10 +38,29 @@ it, so the pipeline works on it directly:
 
 ## Where to keep it
 
-**Recommendation: Backblaze B2** — $6/TB/month ($0.006/GB), S3-compatible,
+The live working set now sits on the **1 TB external SSD** (`/Volumes/Anaut`,
+~248 GB free). `tools/move_to_ssd.sh` copies, byte-compares, removes the
+original and symlinks it back, so every tool keeps using `data/...` and
+`models/...` unchanged:
+
+```
+data/waveform   -> /Volumes/Anaut/mia/waveform   # FLAC episode archive
+data/packed     -> /Volumes/Anaut/mia/packed     # WebDataset shards
+models/<big>    -> /Volumes/Anaut/mia/models/... # 30B/27B/CSM weights, 46 GB
+~/.cache/huggingface/hub/models--...Qwen4-35B... # unused, 32 GB
+```
+
+`data/dataset` and `data/hosts` (the labelled corpus, 5.5 GB) stay internal:
+small, precious, and the thing you must not lose. The volume is exFAT, which
+macOS mounts through FSKit; if a mount ever starts hanging on `ls`, unmount,
+run `fsck_exfat -y /dev/rdisk…` and remount (that is what fixed it the first
+time). Never unplug it while a copy or a training run is writing.
+
+**Offsite copy: Backblaze B2** — $6/TB/month ($0.006/GB), S3-compatible,
 egress free up to 3× your stored bytes per month. The entire archive is ~105 GB,
 i.e. **~$0.63/month**, and a training run pulls 17–26 GB, far under the egress
-allowance.
+allowance. The SSD is the working copy; B2 is the backup and the thing the H100
+pulls from.
 
 | option | price | 105 GB / month | egress | when |
 |---|---|---|---|---|
@@ -158,6 +177,14 @@ cheaper — only use it when you are sweeping hyperparameters.
 - Precompute text tokens and speech tokens into the shards. s3gen's encoder is
   small but CPU-bound in the dataloader; caching removes the bottleneck and
   makes steps 10–30% faster.
+- Feed `text_tagged` (`[laugh]`, `[sigh]`, `[breath]`, `[pause]`, `[filler]`)
+  rather than plain `text`; the tags are ~1,874 of 10,357 clips today and grow
+  with the corpus. Keep `nonverbal` timing in the sample JSON so you can drop
+  low-confidence events (`score < 0.2`) if the model starts laughing at the
+  wrong moments. Prompt with the same tags at inference.
+- Oversample the tagged clips in the first epoch: 18% of rows carry a
+  non-verbal event, which is too sparse for a 520M model to learn a new token
+  from a single pass.
 
 ### Checkpoint policy
 
