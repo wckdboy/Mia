@@ -1,69 +1,102 @@
 # Mia
 
-A private, voice-first chat PWA running entirely on this Mac (Apple silicon, MLX).
-Talk to MedGemma by voice, hear spoken answers, and switch to any
-OpenAI-compatible provider when you want.
+A private, local, ultra-low-latency voice companion for Apple silicon.
+Talk out loud, interrupt her mid-sentence, or just chat — everything runs on
+your Mac with [MLX](https://github.com/ml-explore/mlx). No account, no cloud,
+no data collected.
 
-**Web access (tailnet only):** https://galahads-mac-mini.tail719902.ts.net:8443
+- **Live voice** over WebSocket: ~250–310 ms from the end of your sentence to
+  Mia's first spoken audio, with instant barge-in.
+- **Grokbot-style chat**: tools (web search, news, fetch, wiki, weather, math,
+  timers), long-term memory, custom voice cloning, photo vision.
+- **Bring your own model**: local MLX brains by default, or any
+  OpenAI-compatible provider with your own key.
 
-## Stack
-
-| Piece | Model / tech | Notes |
-|---|---|---|
-| Chat (local) | MedGemma 27B text · 4-bit | default, best quality |
-| Chat (fast) | MedGemma 1.5 4B · 4-bit | picker option, ~5× faster decode |
-| English ASR | Cohere Transcribe 2.0 | best English accuracy |
-| Danish ASR | Parakeet TDT 0.6B v3 | 25 European languages incl. Danish |
-| English TTS | Kokoro 82M | natural, 6 voices |
-| Danish TTS | Piper `da_DK-talesyntese` | Danish-trained VITS, falls back to macOS Sara |
-| Remote providers | any OpenAI-compatible API | presets for Abliteration and DeepSeek |
-| Storage | SQLite (WAL) | conversations, messages, encrypted provider keys |
-
-## Run
+## Install
 
 ```bash
-cd cohere-transcribe
+git clone https://github.com/wckdboy/Mia.git && cd Mia
+./install.sh --models      # environment + ~15 GB of models, one time
 .venv/bin/python app/server.py --port 8899
 ```
 
-Then open the Tailscale URL above (or http://localhost:8899 locally).
+Open <http://127.0.0.1:8899>.
 
-The Tailscale mapping was created with:
+To use it from your iPhone or iPad over your private tailnet with HTTPS:
 
 ```bash
 tailscale serve --bg --https=8443 http://127.0.0.1:8899
 ```
 
-Existing serve rules on this machine (Home Assistant on 8123, etc.) are untouched.
+Then open `https://<your-machine>.<tailnet>.ts.net:8443` in Safari and
+**Add to Home Screen** — microphone access requires HTTPS.
 
-## iOS
+Requirements: macOS on Apple silicon (M1 or newer), ~16 GB free disk for
+models, ffmpeg (the installer adds it).
 
-1. Make sure the iPhone/iPad is on the same tailnet.
-2. Open the URL in Safari.
-3. Share → *Add to Home Screen*. It runs standalone with safe-area layout.
+## What runs locally
 
-Microphone access needs HTTPS, which Tailscale provides.
+| Piece | Model | Speed (M-series, MLX) |
+|---|---|---|
+| Brain (default) | Qwen3 4B Instruct · 4-bit | ~45 ms first token, ~90 tok/s |
+| Brain (optional) | Qwen3 30B-A3B MoE, MedGemma 1.5 4B / 27B | selectable per chat |
+| Speech recognition | NVIDIA Parakeet TDT 0.6B v3 (25 EU languages) | ~52 ms in-process |
+| Speech recognition (alt) | Cohere Transcribe 2.0 (14 languages, timestamps) | ~300 ms |
+| Voice (default) | Kyutai Pocket-TTS (neural, streaming) | ~25–45 ms first chunk |
+| Voice (natural) | Chatterbox-Turbo 4-bit, Sesame-style clone | ~130 ms first chunk |
+| Voice (alternatives) | Kokoro 82M, Marvis 250M, Sesame CSM-1B, Piper (Danish) | varies |
+| Vision | MedGemma 1.5 4B (MLX-VLM) | ~1.2 s warm |
 
-## API
+Measured end-to-end (speech end → first audio), recorded in `voice_metrics`
+and shown live in the app's latency HUD:
 
-- `POST /api/stt` (multipart `file`, optional `language=auto|en|da`)
-- `POST /api/tts` `{text, voice, speed, language}`
-- `POST /api/chat` `{conversation_id, text}` → SSE deltas
-- `GET/POST /api/conversations`, `GET/PATCH/DELETE /api/conversations/{id}`
-- `GET/POST /api/providers`, `DELETE /api/providers/{id}`, `POST /api/providers/{id}/test`
-- `GET /api/health`, `GET /api/models`
+```
+pocket_alba   STT 64ms → LLM 60ms → clause 73ms → TTS 46ms  = 243 ms
+sesame_turbo  STT 82ms → LLM 54ms → clause 31ms → TTS 130ms = 297 ms
+```
 
-## Latency design
+## Features
 
-- All models stay warm in one process (no cold loads).
-- MedGemma streams tokens; KV cache is reused per conversation so follow-up
-  turns skip re-reading history.
-- TTS starts on the first complete sentence while the model is still writing.
-- Voice turns are hands-free: VAD in the browser auto-stops after ~0.8 s of
-  silence, and *call mode* re-opens the mic after each spoken answer.
-- Tapping the mic while the assistant speaks barges in and stops playback.
+- **Live call stage** — full-duplex audio, living orb, live captions, in-call
+  text drawer, camera PIP, voice switcher, latency waterfall.
+- **Smart turn taking** — 310 ms semantic pause detection; holds the turn when
+  you trail off with "and…" instead of cutting you off.
+- **Proactive companion mode** — Mia opens the call and keeps gentle chitchat
+  going through silence; optional ASMR ambience (rain, fireplace, brushing, tapping).
+- **Tools & memory** — search, weather, wiki, math, timers, chat search, and
+  durable facts she remembers between sessions.
+- **Voices** — six built-in styles plus one-tap cloning from a 6–12 s sample.
+- **Providers** — Abliteration, DeepSeek, or any OpenAI-compatible API; keys
+  encrypted at rest. Danish/English routing is automatic.
+- **OpenAI-compatible API** — `/v1/models`, `/v1/chat/completions`,
+  `/v1/audio/transcriptions`, `/v1/audio/speech` so other tools can use Mia
+  as a local model server.
 
-## Providers
+## Chat, shortcuts and UI
 
-Settings → Providers. Keys are encrypted with a local key
-(`app/.secret.key`, 0600) before being stored in SQLite.
+- Monochrome, iOS-first PWA with light/dark themes and reduced-motion support.
+- `⌘K` search, slash commands (`/call`, `/search`, `/weather`, `/remember`,
+  `/voice`, `/new`, `/export`), edit-and-resend, regenerate, copy, export.
+- Service worker is network-first for the shell, so updates land immediately.
+
+## Development
+
+```bash
+./.agents/bin/eng verify --profile fast    # compile + unit tests
+./.agents/bin/eng verify --profile full    # + smoke + live WebSocket suites
+```
+
+Layout:
+
+- `app/server.py` — FastAPI gateway, SQLite, `/api/*`, `/v1/*`
+- `app/engines.py` — MLX model loading and inference
+- `app/live.py` — `/ws/live` duplex voice loop
+- `app/text_utils.py` — reasoning filter, tool interceptor, clause splitter
+- `app/tools.py` — web/wiki/weather/math/timer/memory tools
+- `app/static/` — PWA shell
+- `tests/` — unit, smoke and live WebSocket suites
+
+## Privacy & license
+
+Mia collects nothing. See [PRIVACY.md](PRIVACY.md) for the one caveat:
+third-party providers you configure yourself. MIT licensed — see [LICENSE](LICENSE).
