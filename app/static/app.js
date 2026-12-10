@@ -77,6 +77,7 @@ function loadSettings() {
     autoSend: true,
     proactive: true,
     studioEq: true,
+    theme: "dark",
     language: "auto",
     tone: "warm",
     ambience: "off",
@@ -111,7 +112,15 @@ async function api(path, opts = {}) {
 
 /* --------------------------------------------------------------- boot */
 
+function applyTheme() {
+  const light = state.settings.theme === "light";
+  document.documentElement.setAttribute("data-theme", light ? "light" : "dark");
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = light ? "#ffffff" : "#0a0a0b";
+}
+
 async function boot() {
+  applyTheme();
   bindUI();
   checkHealth();
   await Promise.all([loadProviders(), loadConversations(), loadModels(), loadVoices()]);
@@ -914,12 +923,23 @@ function appendLiveDrawer(who, text) {
 
 function renderLiveLatency() {
   const el = $("#liveLatency");
+  const wf = $("#liveWaterfall");
   const s = live.lastStats;
-  if (!s || !s.e2e_ms) { el.hidden = true; return; }
+  if (!s || !s.e2e_ms) { el.hidden = true; if (wf) wf.hidden = true; return; }
   el.hidden = false;
   el.textContent = live.latencyExpanded
     ? `${Math.round(s.e2e_ms)}ms · stt ${Math.round(s.stt_ms)} · llm ${Math.round(s.llm_ttft_ms)} · tts ${Math.round(s.tts_ms)}`
     : `${Math.round(s.e2e_ms)} ms`;
+  if (wf) {
+    const parts = [];
+    if (s.stt_ms > 0) parts.push(`<span>STT ${Math.round(s.stt_ms)}ms</span>`);
+    parts.push(`<span>LLM ${Math.round(s.llm_ttft_ms)}ms</span>`);
+    if (s.clause_ms > 0) parts.push(`<span>CLAUSE ${Math.round(s.clause_ms)}ms</span>`);
+    if (s.tts_ms > 0) parts.push(`<span>TTS ${Math.round(s.tts_ms)}ms</span>`);
+    parts.push(`<span><b>${Math.round(s.e2e_ms)}ms</b></span>`);
+    wf.innerHTML = parts.join("");
+    wf.hidden = false;
+  }
 }
 
 function downsampleTo16kInt16(float32, inputRate) {
@@ -1005,7 +1025,7 @@ function scheduleLivePCM(turnId, arrayBuf) {
   src.connect(live.outAnalyser);
 
   const now = live.ctx.currentTime;
-  const startAt = Math.max(now + 0.015, live.nextPlayTime);
+  const startAt = Math.max(now + 0.008, live.nextPlayTime);
   live.nextPlayTime = startAt + buf.duration;
   live.activeSources.push(src);
   live.miaSpeaking = true;
@@ -1167,8 +1187,8 @@ async function startLiveCall() {
   micSrc.connect(inAnalyser);
   live.inAnalyser = inAnalyser;
 
-  // ScriptProcessor works reliably across iOS Safari + desktop browsers without AudioWorklet issues
-  const proc = ctx.createScriptProcessor(2048, 1, 1);
+  // 1024-sample buffer (~21ms capture latency) works reliably across iOS Safari + desktop browsers
+  const proc = ctx.createScriptProcessor(1024, 1, 1);
   const zeroGain = ctx.createGain();
   zeroGain.gain.value = 0;
   micSrc.connect(proc);
@@ -1197,11 +1217,11 @@ async function startLiveCall() {
 
     if (!live.speakingIn) {
       live.preRoll.push(pcm16);
-      if (live.preRoll.length > 7) live.preRoll.shift(); // ~300ms pre-roll
+      if (live.preRoll.length > 14) live.preRoll.shift(); // ~300ms pre-roll @ 1024 samples
 
       if (rms > startThresh) {
         live.bargeFrames += 1;
-        const needed = live.miaSpeaking ? 4 : 2; // ~170ms for barge-in, ~85ms normal
+        const needed = live.miaSpeaking ? 8 : 3; // ~170ms for barge-in, ~65ms normal
         if (live.bargeFrames >= needed && live.ws && live.ws.readyState === WebSocket.OPEN) {
           live.bargeFrames = 0;
           clearProactiveTimer();
@@ -1538,11 +1558,14 @@ function drawLiveOrb() {
   const energy = live.miaSpeaking ? live.smoothOut : live.smoothIn;
   const breath = Math.sin(live.orbPhase) * 3 * dpr;
 
+  const isLight = state.settings.theme === "light";
+  const ink = isLight ? "10, 10, 11" : "255, 255, 255";
+
   // Outer ambient monochrome halo
   const haloR = baseR * (1.55 + energy * 0.45);
   const grad = ctx.createRadialGradient(cx, cy, baseR * 0.4, cx, cy, haloR);
-  grad.addColorStop(0, `rgba(255, 255, 255, ${0.14 + energy * 0.16})`);
-  grad.addColorStop(1, "rgba(255, 255, 255, 0)");
+  grad.addColorStop(0, `rgba(${ink}, ${0.12 + energy * 0.14})`);
+  grad.addColorStop(1, `rgba(${ink}, 0)`);
   ctx.fillStyle = grad;
   ctx.beginPath();
   ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
@@ -1555,7 +1578,7 @@ function drawLiveOrb() {
     const pr = baseR * p.dist + breath * 0.8 + energy * 22 * dpr;
     const px = cx + Math.cos(p.angle) * pr;
     const py = cy + Math.sin(p.angle) * pr;
-    ctx.fillStyle = `rgba(255, 255, 255, ${0.14 + energy * 0.45})`;
+    ctx.fillStyle = `rgba(${ink}, ${0.14 + energy * 0.45})`;
     ctx.beginPath();
     ctx.arc(px, py, p.size * dpr, 0, Math.PI * 2);
     ctx.fill();
@@ -1578,7 +1601,7 @@ function drawLiveOrb() {
       else ctx.lineTo(x, y);
     }
     ctx.closePath();
-    ctx.strokeStyle = `rgba(245, 245, 245, ${Math.max(0.06, 0.34 - ring * 0.1 + energy * 0.22)})`;
+    ctx.strokeStyle = `rgba(${ink}, ${Math.max(0.06, 0.32 - ring * 0.1 + energy * 0.22)})`;
     ctx.lineWidth = (1.3 - ring * 0.25) * dpr;
     ctx.stroke();
   }
@@ -1587,16 +1610,30 @@ function drawLiveOrb() {
   if (live.mode === "thinking" || live.mode === "connecting") {
     ctx.beginPath();
     ctx.arc(cx, cy, baseR * 1.18, live.orbPhase * 2.2, live.orbPhase * 2.2 + Math.PI * 0.65);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.strokeStyle = `rgba(${ink}, 0.85)`;
     ctx.lineWidth = 2 * dpr;
     ctx.lineCap = "round";
     ctx.stroke();
   }
 
-  // Core sculpted monochrome sphere
+  // Core sculpted monochrome sphere (adapts to light/dark theme)
   const coreR = baseR * (0.86 + energy * 0.16) + breath * 0.4;
   const sphere = ctx.createRadialGradient(cx - coreR * 0.28, cy - coreR * 0.28, coreR * 0.1, cx, cy, coreR);
-  if (live.miaSpeaking) {
+  if (isLight) {
+    if (live.miaSpeaking) {
+      sphere.addColorStop(0, "#3a3a40");
+      sphere.addColorStop(0.7, "#141417");
+      sphere.addColorStop(1, "#000000");
+    } else if (live.speakingIn) {
+      sphere.addColorStop(0, "#686870");
+      sphere.addColorStop(0.75, "#2b2b30");
+      sphere.addColorStop(1, "#111113");
+    } else {
+      sphere.addColorStop(0, "#e4e4e7");
+      sphere.addColorStop(0.8, "#d4d4d8");
+      sphere.addColorStop(1, "#b8b8bf");
+    }
+  } else if (live.miaSpeaking) {
     sphere.addColorStop(0, "#ffffff");
     sphere.addColorStop(0.7, "#d9d9d9");
     sphere.addColorStop(1, "#8c8c8c");
@@ -1613,7 +1650,7 @@ function drawLiveOrb() {
   ctx.beginPath();
   ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = live.miaSpeaking || live.speakingIn ? "rgba(255,255,255,0.65)" : "rgba(255,255,255,0.22)";
+  ctx.strokeStyle = live.miaSpeaking || live.speakingIn ? `rgba(${ink}, 0.65)` : `rgba(${ink}, 0.22)`;
   ctx.lineWidth = 1.2 * dpr;
   ctx.stroke();
 
@@ -1992,6 +2029,15 @@ function openSettings() {
       `<tr><td>Full E2E</td><td>${r.runs}</td><td>${r.avg_stt_ms ?? "–"}ms</td><td>${r.avg_llm_ttft_ms ?? "–"}ms</td><td>${r.avg_tts_ms ?? "–"}ms</td><td>${r.avg_e2e_ms ?? "–"}ms</td><td><b>${r.best_e2e_ms ?? "–"}ms</b></td></tr></table>`;
   }).catch(() => {});
 
+  api("/api/traces").then((rows) => {
+    const box = $("#tracesBox");
+    if (!box) return;
+    if (!rows || !rows.length) { box.innerHTML = ""; return; }
+    box.innerHTML = "<table><tr><th>recent live turns</th><th>voice</th><th>STT</th><th>LLM</th><th>TTS</th><th>E2E</th></tr>" +
+      rows.slice(0, 6).map((r) => `<tr><td>${r.smart_turn ? "smart" : (r.proactive ? "proactive" : "voice")}</td><td>${escapeHtml(r.voice)}</td><td>${Math.round(r.stt_ms)}ms</td><td>${Math.round(r.llm_ttft_ms)}ms</td><td>${Math.round(r.tts_ms)}ms</td><td><b>${Math.round(r.e2e_ms)}ms</b></td></tr>`).join("") +
+      "</table>";
+  }).catch(() => {});
+
   api("/api/metrics").then((rows) => {
     const box = $("#metricsBox");
     if (!rows.length) { box.innerHTML = ""; return; }
@@ -2233,6 +2279,12 @@ function bindUI() {
   $("#openSettings2").addEventListener("click", openSettings);
   $("#closeSettings").addEventListener("click", () => $("#settingsDialog").close());
   $("#openLiveBtn").addEventListener("click", startLiveCall);
+  $("#themeBtn").addEventListener("click", () => {
+    state.settings.theme = state.settings.theme === "light" ? "dark" : "light";
+    saveSettings();
+    applyTheme();
+    toast(state.settings.theme === "light" ? "Light theme" : "Dark theme");
+  });
   $("#emptyGlyph").addEventListener("click", startLiveCall);
   $("#callToggle").addEventListener("click", startLiveCall);
 

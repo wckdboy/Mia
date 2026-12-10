@@ -7,6 +7,7 @@ audio frames back to the browser's Web Audio scheduler with instant turn_id barg
 
 import asyncio
 import base64
+from collections import deque
 import json
 import queue as std_queue
 import struct
@@ -17,6 +18,9 @@ from typing import Any, Callable, Optional
 from fastapi import WebSocket, WebSocketDisconnect
 
 from engines import DEFAULT_MODEL, Engines, log
+
+# Live waterfall trace ring buffer for GET /api/traces
+RECENT_TRACES: deque[dict[str, Any]] = deque(maxlen=40)
 from text_utils import (
     ClauseSplitter,
     ReasoningFilter,
@@ -136,6 +140,7 @@ async def handle_live_socket(
         stt_ms: float = 0.0,
         t_turn_start: Optional[float] = None,
         detected_lang: str = "en",
+        smart_turn: bool = False,
     ):
         nonlocal turn_id, active_cancel
         cancel_active_turn(notify=False)
@@ -200,9 +205,11 @@ async def handle_live_socket(
 
         tts_q: "std_queue.Queue[Optional[str]]" = std_queue.Queue()
         out_q: "asyncio.Queue[tuple[str, Any]]" = asyncio.Queue()
+        first_audio_ev = threading.Event()
         stats: dict[str, Any] = {
             "llm_start": time.perf_counter(),
             "first_token": None,
+            "first_clause_at": None,
             "tts_first_in": None,
             "tts_first_out": None,
             "sent_audio_meta": False,
@@ -213,7 +220,7 @@ async def handle_live_socket(
             loop.call_soon_threadsafe(out_q.put_nowait, (kind, payload))
 
         def tts_worker():
-            keep_para = voice == "sesame_turbo"
+            keep_para = voice in ("sesame_turbo", "sesame_miles")
             try:
                 while True:
                     clause = tts_q.get()
@@ -221,10 +228,11 @@ async def handle_live_socket(
                         break
                     spoken = clean_for_speech(clause, keep_paralinguistic=keep_para)
                     if not spoken:
+                        if not first_audio_ev.is_set():
+                            first_audio_ev.set()
                         continue
                     if stats["tts_first_in"] is None:
                         stats["tts_first_in"] = time.perf_counter()
-                    # Re-detect language per spoken turn when set to auto
                     eff_lang = speak_lang
                     if lang_cfg == "auto" and not proactive_reason:
                         eff_lang = detect_language(spoken)
@@ -242,19 +250,25 @@ async def handle_live_socket(
                             push_out("audio_meta", {"turn_id": my_turn, "sample_rate": sr, "channels": 1})
                         if stats["tts_first_out"] is None:
                             stats["tts_first_out"] = time.perf_counter()
+                            first_audio_ev.set()  # release LLM immediately once first audio chunk is out!
                         push_out("audio", (my_turn, pcm))
+                    if not first_audio_ev.is_set():
+                        first_audio_ev.set()
             except Exception as e:  # noqa: BLE001
                 log("live tts error:", e)
             finally:
+                first_audio_ev.set()
                 push_out("tts_done", None)
 
         def llm_worker():
             rf = ReasoningFilter()
-            splitter = ClauseSplitter(first_clause_min=16, max_chunk=175)
+            splitter = ClauseSplitter(first_clause_min=14, first_clause_max=38, max_chunk=175)
             pending = messages
             chunks: list[str] = stats["chunks"]
+            yielded_first_clause = False
 
             def emit(text: str):
+                nonlocal yielded_first_clause
                 if not text or cancel_ev.is_set():
                     return
                 if stats["first_token"] is None:
@@ -262,7 +276,13 @@ async def handle_live_socket(
                 chunks.append(text)
                 push_out("delta", text)
                 for clause in splitter.feed(text):
+                    if stats["first_clause_at"] is None:
+                        stats["first_clause_at"] = time.perf_counter()
                     tts_q.put(clause)
+                    if not yielded_first_clause and not provider:
+                        yielded_first_clause = True
+                        # Yield GPU briefly (~26ms Pocket / ~135ms Sesame) so chunk #0 runs 100% uncontended!
+                        first_audio_ev.wait(timeout=0.45)
 
             def run_round(pending_msgs: list[dict], max_tokens: int, override_model: Optional[str] = None):
                 ti = ToolInterceptor()
@@ -368,6 +388,11 @@ async def handle_live_socket(
         reply = "".join(stats["chunks"]).strip()
         t_done = time.perf_counter()
         llm_ttft_ms = ((stats["first_token"] or t_done) - stats["llm_start"]) * 1000
+        clause_ms = (
+            (stats["first_clause_at"] - stats["first_token"]) * 1000
+            if stats["first_clause_at"] and stats["first_token"]
+            else 0.0
+        )
         tts_first_ms = (
             (stats["tts_first_out"] - stats["tts_first_in"]) * 1000
             if stats["tts_first_out"] and stats["tts_first_in"]
@@ -375,6 +400,24 @@ async def handle_live_socket(
         )
         e2e_ms = ((stats["tts_first_out"] or stats["first_token"] or t_done) - t0) * 1000
         total_ms = (t_done - stats["llm_start"]) * 1000
+        out_toks = max(1, len(reply) // 4)
+        tok_s = round(out_toks / max(total_ms / 1000.0, 0.001), 1)
+
+        if not cancel_ev.is_set() and reply:
+            RECENT_TRACES.appendleft({
+                "ts": round(time.time(), 2),
+                "model": provider["model"] if provider else model_key,
+                "voice": voice,
+                "proactive": bool(proactive_reason),
+                "smart_turn": bool(smart_turn),
+                "stt_ms": round(stt_ms, 1),
+                "llm_ttft_ms": round(llm_ttft_ms, 1),
+                "clause_ms": round(clause_ms, 1),
+                "tts_ms": round(tts_first_ms, 1),
+                "e2e_ms": round(e2e_ms, 1),
+                "total_ms": round(total_ms, 1),
+                "tok_s": tok_s,
+            })
 
         if reply:
             db.x(
@@ -418,11 +461,14 @@ async def handle_live_socket(
                 "turn_id": my_turn,
                 "text": reply,
                 "proactive": bool(proactive_reason),
+                "smart_turn": bool(smart_turn),
                 "stt_ms": round(stt_ms, 1),
                 "llm_ttft_ms": round(llm_ttft_ms, 1),
+                "clause_ms": round(clause_ms, 1),
                 "tts_ms": round(tts_first_ms, 1),
                 "e2e_ms": round(e2e_ms, 1),
                 "total_ms": round(total_ms, 1),
+                "tok_s": tok_s,
             })
 
             # Zero-latency post-turn companion tasks: auto-memory & smart title
@@ -485,6 +531,31 @@ async def handle_live_socket(
                 if partial_task and not partial_task.done():
                     partial_task.cancel()
                 partial_task = asyncio.create_task(partial_loop())
+                # Pre-warm KV cache prefix while the user is speaking (0ms user wait)
+                cid_pw = cfg.get("conversation_id")
+                if cid_pw and not cfg.get("provider_id"):
+                    async def _prewarm(conv_id_local=cid_pw):
+                        try:
+                            conv_row = db.one("SELECT * FROM conversations WHERE id=?", (conv_id_local,))
+                            if not conv_row or conv_row["provider_id"]:
+                                return
+                            hist = db.q("SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id", (conv_id_local,))
+                            tone_pw = str(cfg.get("tone") or "warm")
+                            sys_pw = (
+                                system_prompts.get(tone_pw, system_prompts["warm"])
+                                + " In live voice calls, speak like a real human friend in 1-2 short natural sentences. "
+                                "Use everyday contractions, avoid em-dashes and robotic phrasing, match the user's language exactly "
+                                "(pure Danish if they speak Danish, pure English if they speak English), and never write stage directions, asterisks, or brackets."
+                                + time_of_day_context()
+                                + memory_context(db)
+                                + (TOOL_PROMPT if cfg.get("tools", True) else "")
+                            )
+                            msgs_pw = [{"role": "system", "content": sys_pw}] + window_history(hist)
+                            mk = str(cfg.get("model") or conv_row["model"] or engines.default_model_key())
+                            await asyncio.to_thread(engines.prewarm_prefix, mk, conv_id_local, msgs_pw)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    asyncio.create_task(_prewarm())
             elif kind == "soft_pause":
                 # Smart Semantic End-of-Turn (~320ms pause): commit immediately if complete, else hold!
                 if not speaking_in or len(audio_buf) < 4800:
@@ -509,7 +580,7 @@ async def handle_live_socket(
                         "smart_turn": True,
                     })
                     active_turn_task = asyncio.create_task(
-                        run_turn(text, stt_ms=stt_ms, t_turn_start=t_end, detected_lang=det)
+                        run_turn(text, stt_ms=stt_ms, t_turn_start=t_end, detected_lang=det, smart_turn=True)
                     )
                 else:
                     await send_json({"type": "hold_turn", "text": text})

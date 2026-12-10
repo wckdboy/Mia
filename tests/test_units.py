@@ -109,6 +109,10 @@ c3 = cs.flush()
 check("clause: sentence + abbrev + decimal", c2 + ([c3] if c3 else []),
       ["Dr. Smith said it is 3.5 degrees.", "Ready?"])
 
+cs_fast = ClauseSplitter(first_clause_min=14, first_clause_max=30)
+c_unpunc = cs_fast.feed("That is a genuinely great idea for tonight and tomorrow")
+check("clause: unpunctuated first-breath split", len(c_unpunc) == 1 and len(c_unpunc[0]) <= 38, True)
+
 # clean_for_speech: paralinguistic tags kept for Sesame Turbo, stripped otherwise
 check("speech: strip tags for kokoro",
       clean_for_speech("Hey! [chuckle] **Nice** to see you 😊 https://example.com", keep_paralinguistic=False),

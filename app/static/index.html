@@ -5,11 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
   <title>Mia</title>
   <meta name="description" content="Mia — ultra-low-latency local voice &amp; chat assistant running on Apple Silicon.">
-  <meta name="theme-color" content="#050505">
+  <meta name="theme-color" content="#0a0a0b">
+  <meta name="color-scheme" content="dark light">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Mia">
+  <link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml">
@@ -52,6 +54,9 @@
         <button class="live-pill" id="openLiveBtn" title="Start Live Voice Call">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 4v16M8 8v8M16 8v8M4 11v2M20 11v2"/></svg>
           <span>Live</span>
+        </button>
+        <button class="icon-btn" id="themeBtn" aria-label="Toggle light/dark theme" title="Switch light / dark theme">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
         </button>
         <button class="icon-btn" id="exportBtn" aria-label="Export conversation" title="Export Markdown">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
@@ -156,6 +161,7 @@
         <div class="live-user-cap" id="liveUserCap"></div>
         <div class="live-mia-cap" id="liveMiaCap">Starting live voice&hellip;</div>
       </div>
+      <div class="live-waterfall" id="liveWaterfall" hidden></div>
     </div>
 
     <!-- In-call text/URL composer & transcript drawer -->
@@ -265,6 +271,7 @@
         </div>
         <p class="muted" id="aboutStatus"></p>
         <div id="voiceMetricsBox" class="metrics"></div>
+        <div id="tracesBox" class="metrics"></div>
         <div id="metricsBox" class="metrics"></div>
       </div>
     </div>

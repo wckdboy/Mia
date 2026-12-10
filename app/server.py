@@ -41,7 +41,7 @@ from engines import (
     list_custom_voices,
     log,
 )
-from live import PROACTIVE_PROMPTS, handle_live_socket, window_history
+from live import PROACTIVE_PROMPTS, RECENT_TRACES, handle_live_socket, window_history
 from text_utils import (  # noqa: F401 (re-exported for tests)
     ClauseSplitter,
     ReasoningFilter,
@@ -398,6 +398,127 @@ def voice_metrics():
         "ROUND(AVG(e2e_ms)) AS avg_e2e_ms, ROUND(MIN(e2e_ms)) AS best_e2e_ms "
         "FROM voice_metrics"
     )
+
+
+@api.get("/api/traces")
+def recent_traces():
+    return list(RECENT_TRACES)
+
+
+# ------------------------------------------- OpenAI-compatible local framework
+
+
+class OpenAIChatReq(BaseModel):
+    model: Optional[str] = None
+    messages: list[dict]
+    max_tokens: int = 400
+    temperature: float = 0.7
+    stream: bool = False
+
+
+class OpenAISpeechReq(BaseModel):
+    model: str = "pocket-tts"
+    input: str
+    voice: str = "pocket_alba"
+    speed: float = 1.0
+
+
+@api.get("/v1/models")
+def openai_models():
+    now = int(time.time())
+    return {
+        "object": "list",
+        "data": [
+            {"id": k, "object": "model", "created": now, "owned_by": "local-mlx"}
+            for k, spec in LOCAL_MODELS.items()
+            if spec["path"].exists()
+        ],
+    }
+
+
+@api.post("/v1/chat/completions")
+async def openai_chat(body: OpenAIChatReq):
+    model_key = body.model if (body.model in LOCAL_MODELS and LOCAL_MODELS[body.model]["path"].exists()) else engines.default_model_key()
+    cid = f"v1-{uuid.uuid4().hex[:8]}"
+    created = int(time.time())
+
+    if not body.stream:
+        def _collect():
+            rf = ReasoningFilter()
+            out = []
+            for d in engines.stream_local(model_key, cid, body.messages, max_tokens=body.max_tokens, temperature=body.temperature):
+                out.append(rf.feed(d))
+            out.append(rf.flush())
+            engines.evict_conversation(cid)
+            return "".join(out).strip()
+
+        text = await asyncio.to_thread(_collect)
+        return {
+            "id": f"chatcmpl-{cid}",
+            "object": "chat.completion",
+            "created": created,
+            "model": model_key,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+        }
+
+    loop = asyncio.get_running_loop()
+    q: "asyncio.Queue[Optional[str]]" = asyncio.Queue()
+
+    def _run():
+        rf = ReasoningFilter()
+        try:
+            for d in engines.stream_local(model_key, cid, body.messages, max_tokens=body.max_tokens, temperature=body.temperature):
+                vis = rf.feed(d)
+                if vis:
+                    loop.call_soon_threadsafe(q.put_nowait, vis)
+            tail = rf.flush()
+            if tail:
+                loop.call_soon_threadsafe(q.put_nowait, tail)
+        finally:
+            engines.evict_conversation(cid)
+            loop.call_soon_threadsafe(q.put_nowait, None)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+    async def _sse():
+        while True:
+            chunk = await q.get()
+            if chunk is None:
+                yield "data: [DONE]\n\n"
+                break
+            payload = {
+                "id": f"chatcmpl-{cid}",
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model_key,
+                "choices": [{"index": 0, "delta": {"content": chunk}, "finish_reason": None}],
+            }
+            yield f"data: {json.dumps(payload)}\n\n"
+
+    return StreamingResponse(_sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+@api.post("/v1/audio/transcriptions")
+async def openai_transcriptions(
+    file: UploadFile = File(...),
+    language: str = Form("auto"),
+):
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "empty audio")
+    text = await asyncio.to_thread(engines.transcribe, data, file.filename or "audio.wav", language, "fast")
+    return {"text": text}
+
+
+@api.post("/v1/audio/speech")
+async def openai_speech(body: OpenAISpeechReq):
+    text = body.input.strip()
+    if not text:
+        raise HTTPException(400, "empty input")
+    voice = body.voice if body.voice not in ("alloy", "nova", "shimmer", "echo", "onyx", "fable") else "pocket_alba"
+    lang = detect_language(text)
+    wav = await asyncio.to_thread(engines.synthesize, text[:1200], voice, body.speed, lang)
+    return Response(content=wav, media_type="audio/wav")
 
 
 @api.get("/api/memories")

@@ -193,9 +193,10 @@ class ClauseSplitter:
     begin immediately. Subsequent chunks split on full sentence endings for smooth prosody.
     """
 
-    def __init__(self, first_clause_min: int = 16, max_chunk: int = 180):
+    def __init__(self, first_clause_min: int = 14, first_clause_max: int = 38, max_chunk: int = 180):
         self.buf = ""
         self.first_clause_min = first_clause_min
+        self.first_clause_max = first_clause_max
         self.max_chunk = max_chunk
         self.emitted = 0
 
@@ -218,19 +219,25 @@ class ClauseSplitter:
             upto = self.buf[: m.end()]
             if ABBREV_RE.search(upto):
                 continue
-            # Avoid splitting decimals like 3.5
             if m.start() > 0 and self.buf[m.start()] == "." and self.buf[m.start() - 1].isdigit():
                 if m.end() < len(self.buf) and self.buf[m.end()].isdigit():
                     continue
             self.buf = self.buf[m.end() :]
             return upto
 
-        # 2. Early clause split on first chunk for sub-300ms time-to-first-audio
+        # 2. Early clause split on first chunk for sub-200ms time-to-first-audio
         if self.emitted == 0 and len(self.buf) >= self.first_clause_min:
             for m in CLAUSE_END_RE.finditer(self.buf):
                 if m.end() >= self.first_clause_min:
                     upto = self.buf[: m.end()]
                     self.buf = self.buf[m.end() :]
+                    return upto
+            # Even without punctuation, never stall chunk #0 past ~5-6 words
+            if len(self.buf) >= self.first_clause_max:
+                cut = self.buf.rfind(" ", self.first_clause_min, self.first_clause_max + 8)
+                if cut > 0:
+                    upto = self.buf[:cut]
+                    self.buf = self.buf[cut:]
                     return upto
 
         # 3. Hard ceiling so long unpunctuated streams don't stall

@@ -1,5 +1,5 @@
-const CACHE = "mia-v5";
-const SHELL = ["/", "/index.html", "/style.css", "/app.js", "/manifest.webmanifest",
+const CACHE = "mia-v6";
+const SHELL = ["/", "/index.html", "/style.css", "/app.js", "/manifest.webmanifest", "/fonts/geist.woff2",
   "/icons/icon-192.png", "/icons/icon-512.png", "/icons/apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {

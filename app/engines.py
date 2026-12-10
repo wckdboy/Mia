@@ -462,6 +462,50 @@ class Engines:
             for k in [k for k in self.caches if k.endswith(suffix) or k == conv_id]:
                 self.caches.pop(k, None)
 
+    def prewarm_prefix(self, model_key: str, conv_id: str, messages: list[dict]):
+        """Pre-fill KV cache for conversation prefix while user is still speaking (0ms user wait)."""
+        if not messages:
+            return
+        from mlx_lm.models.cache import make_prompt_cache, trim_prompt_cache
+
+        if model_key not in LOCAL_MODELS or not LOCAL_MODELS[model_key]["path"].exists():
+            model_key = self.default_model_key()
+        if model_key not in self.lms:
+            return  # never trigger a lazy model load on prewarm
+        lm, tok = self.lms[model_key]
+        cache_key = f"{model_key}:{conv_id}"
+        norm_msgs = normalize_messages(messages)
+        try:
+            ids = tok.apply_chat_template(
+                norm_msgs, add_generation_prompt=False, tokenize=True, enable_thinking=False
+            )
+        except Exception:  # noqa: BLE001
+            ids = tok.apply_chat_template(norm_msgs, add_generation_prompt=False, tokenize=True)
+        if not ids:
+            return
+        if not self.lm_lock.acquire(blocking=False):
+            return  # GPU busy — skip prewarm without ever blocking an active turn
+        try:
+            entry = self.caches.get(cache_key)
+            cached = entry["tokens"] if entry else []
+            n = 0
+            while n < min(len(cached), len(ids)) and cached[n] == ids[n]:
+                n += 1
+            if n == len(ids):
+                return  # already 100% warm!
+            cache = entry["cache"] if entry else make_prompt_cache(lm)
+            if len(cached) > n:
+                trim_prompt_cache(cache, len(cached) - n)
+            suffix = ids[n:]
+            if suffix:
+                lm(mx.array([suffix], mx.int32), cache=cache)
+                mx.eval([c.state for c in cache])
+                self.caches[cache_key] = {"cache": cache, "tokens": list(ids)}
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            self.lm_lock.release()
+
     def complete_short(self, messages: list[dict], max_tokens: int = 48, temperature: float = 0.2) -> str:
         """Fast stateless completion on the default 4B model (for background titles & memory extraction)."""
         from mlx_lm.generate import generate_step
