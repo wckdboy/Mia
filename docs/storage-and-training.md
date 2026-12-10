@@ -39,9 +39,9 @@ it, so the pipeline works on it directly:
 ## Where to keep it
 
 The live working set now sits on the **1 TB external SSD** (`/Volumes/Anaut`,
-~248 GB free). `tools/move_to_ssd.sh` copies, byte-compares, removes the
-original and symlinks it back, so every tool keeps using `data/...` and
-`models/...` unchanged:
+163 GB free; the full feed needs ~80 GB more). `tools/move_to_ssd.sh` copies,
+byte-compares, removes the original and symlinks it back, so every tool keeps
+using `data/...` and `models/...` unchanged:
 
 ```
 data/waveform   -> /Volumes/Anaut/mia/waveform   # FLAC episode archive
@@ -56,15 +56,15 @@ macOS mounts through FSKit; if a mount ever starts hanging on `ls`, unmount,
 run `fsck_exfat -y /dev/rdisk…` and remount (that is what fixed it the first
 time). Never unplug it while a copy or a training run is writing.
 
-**Offsite copy: Backblaze B2** — $6/TB/month ($0.006/GB), S3-compatible,
-egress free up to 3× your stored bytes per month. The entire archive is ~105 GB,
-i.e. **~$0.63/month**, and a training run pulls 17–26 GB, far under the egress
-allowance. The SSD is the working copy; B2 is the backup and the thing the H100
-pulls from.
+**Backblaze B2 is optional.** The SSD holds the whole feed plus the packed
+shards with room to spare, and the H100 can pull 17–26 GB straight from it
+(`rsync` over Tailscale, or copy to the node's NVMe). No bucket is needed for
+the finetune. Keep B2 (or R2) only as an offsite copy if you later decide a
+single USB drive is too thin a backup; the prices below are for that case.
 
 | option | price | 105 GB / month | egress | when |
 |---|---|---|---|---|
-| **Backblaze B2** | $6/TB-mo | **$0.63** | free ≤3× stored | default; cheapest bulk |
+| **Backblaze B2** | $6/TB-mo | **$0.63** | free ≤3× stored | optional offsite copy |
 | Cloudflare R2 | $0.015/GB-mo | $1.43 (10 GB free) | **$0** | if you will pull constantly |
 | Hetzner Storage Box (BX11) | €3.81/mo, 1 TB | €3.81 (~$4.1) | included | EU H100 + plain rsync/SFTP |
 | AWS S3 Standard | $0.023/GB-mo | $2.42 + egress | $0.09/GB | **avoid** for this |
@@ -77,7 +77,7 @@ if you are willing to re-download. Do store the clips: they are the labels, the
 transcripts, the pitch measurements and the provenance, and they cost 17 GB as
 FLAC (26 GB as PCM).
 
-### Bucket layout
+### Bucket layout (optional)
 
 ```
 mia-data/

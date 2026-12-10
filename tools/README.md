@@ -234,7 +234,7 @@ to move to a GPU node:
 
 ```
 archive_raw.py  →  pack_dataset.py  →  sync_dataset.sh
-  WAV→FLAC           WebDataset tar      rclone to B2/R2
+  WAV→FLAC           WebDataset tar      rclone (optional)
   + manifest          + sha256 manifest   (push/pull/check)
 ```
 
@@ -259,6 +259,10 @@ tools/sync_dataset.sh check
 `pack_dataset.py --verify DIR` re-hashes every shard against the manifest, on
 any machine, without the original dataset. `archive_raw.py --verify` does the
 same for the episode archive.
+
+The SSD is now the home of the corpus, so the upload is optional: run it only
+if you want an offsite copy (`sync_dataset.sh` and the bucket prices are in
+[docs/storage-and-training.md](../docs/storage-and-training.md)).
 
 On a Mac mini with a small internal disk, keep the heavy reconstructible parts
 on an external SSD and symlink them back:
