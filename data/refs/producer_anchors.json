@@ -1,0 +1,16 @@
+{
+ "note": "Clips that identify the speaker in their own words; used to anchor the two producer voices.",
+ "Adam": [
+  ["2026-11-20_you-can-now-order-a-cybercab.wav", 3719.8],
+  ["2026-11-20_you-can-now-order-a-cybercab.wav", 4376.2],
+  ["2026-11-20_you-can-now-order-a-cybercab.wav", 4390.1],
+  ["2026-11-20_you-can-now-order-a-cybercab.wav", 4402.5],
+  ["2026-04-28_your-22-questions-for-waveform-answered.wav", 260.0],
+  ["2026-04-28_your-22-questions-for-waveform-answered.wav", 2318.5]
+ ],
+ "Ellis": [
+  ["2026-04-28_your-22-questions-for-waveform-answered.wav", 1810.8],
+  ["2026-04-28_your-22-questions-for-waveform-answered.wav", 2029.0],
+  ["2026-04-28_your-22-questions-for-waveform-answered.wav", 2501.2]
+ ]
+}

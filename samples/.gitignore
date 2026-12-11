@@ -1,0 +1,7 @@
+# Keep the deliverable set; every other render here is scratch from a round.
+*
+!.gitignore
+!podcast-5min-mia.m4a
+!voice-check-mia.m4a
+!excerpt-70s.m4a
+!ab-sampler.m4a

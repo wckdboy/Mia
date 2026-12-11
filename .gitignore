@@ -11,4 +11,8 @@ __pycache__/
 .worktrees/
 
 # downloaded episodes, separated voices, runtime casts
-data/
+data/*
+# the producer anchors are just episode timestamps: keep them with the code
+!data/refs/
+data/refs/*
+!data/refs/producer_anchors.json

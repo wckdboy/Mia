@@ -118,6 +118,39 @@ data/speakers/
   settings, so re-clustering with a different `--k` is instant. Delete the
   directory (or pass `--cache ""`) to recompute.
 
+## A whole episode: `perline.py`
+
+Cloning each voice is the easy part. Keeping five of them distinct through a
+five-minute conversation is not: a single Drama 3 scene with five references
+collapses to the average voice (39 % top-1), and voice conversion cannot restore
+a voice it was never given. So the episode is built one line at a time.
+
+```bash
+# 1. render each turn solo, in that host's own cloned reference (mlx_audio venv)
+.venv/bin/python tools/perline.py render --episode data/podcasts/m5-real.json --cache /tmp/ep
+
+# 2. re-voice each line against the same reference (chatterbox venv)
+$CBX/bin/python tools/perline.py voice --episode data/podcasts/m5-real.json --cache /tmp/ep
+
+# 3. fit each line to the host's real pace, EQ to their spectrum, mix the room
+.venv/bin/python tools/perline.py mix --episode data/podcasts/m5-real.json --cache /tmp/ep \
+    --out samples/podcast-5min-mia.m4a --tempo 0.9 --backchannels 0.3 --breaths 0.3
+```
+
+`mix` (via `remix.py`) sets each turn to −20 LUFS, adds synthesised breaths,
+gap and under-speech back-channels, deliberate overlaps with a −5 dB tail duck,
+decorrelated room impulse responses, 3.5 % bleed and a per-mic noise floor, then
+masters twice to −16 LUFS / −1 dBTP at 48 kHz.
+
+Two measurements decide whether it worked, and both live here so the numbers in
+[reports/cloning-pitch-fix.md](../reports/cloning-pitch-fix.md) can be re-run:
+
+| tool | asks |
+|---|---|
+| `measure.py` | per-host identity against a held-out corpus anchor, f0, level |
+| `voicecheck.py` | the same passage real, then ours, one pair per host |
+| `repair.py --check` | word error of the render against the script, per turn |
+
 ## Consent and rights
 
 Cloning a real person's voice is a likeness right in most jurisdictions. These
@@ -156,15 +189,29 @@ producers share one microphone and merge under speaker embeddings, so their
 clips are split by measured clip-level pitch instead, anchored by Ellis's own
 "I'm Ellis".
 
-Result on the forty analysed Waveform episodes (16.3 h, 10,357 clips):
+That pitch split is the weak link: it cannot tell a producer from a guest
+sitting on the producer mic. `relabel.py` repairs it by anchoring both voices
+on sentences that name themselves ("I started working here … shadow you" is
+Adam, "when I started working here … add cues to the show" is Ellis), then
+reassigning every producer-mic clip by speaker embedding and dropping the ones
+that match neither. On this run that moved 396 mislabelled clips from Ellis to
+Adam and removed 413 guest clips — 124 of them Joanna Stern, 70 Adrián Santos —
+which is how the Adam clone once came to be a female guest.
+
+```bash
+# 4. re-anchor the two producers and drop guests (writes a corrected corpus)
+.venv/bin/python tools/relabel.py --write data/dataset/clean_fixed.jsonl
+```
+
+Result on the analysed Waveform episodes, after relabelling:
 
 | speaker | role | clips | minutes | median f0 | pitch range | pace |
 |---|---|---|---|---|---|---|
-| Marques | host | 3541 | 337.9 | 108 Hz | 9.6 st | 4.1 w/s |
-| David | host | 2713 | 257.3 | 102 Hz | 9.4 st | 3.8 w/s |
-| Andrew | host | 2219 | 205.4 | 121 Hz | 7.5 st | 3.9 w/s |
-| Ellis | producer | 1484 | 139.3 | 108 Hz | 8.9 st | 3.9 w/s |
-| Adam | producer | 400 | 35.4 | 158 Hz | 11.0 st | 3.9 w/s |
+| Marques | host | 3368 | 327.8 | 108 Hz | 9.6 st | 4.1 w/s |
+| David | host | 2523 | 245.9 | 102 Hz | 9.4 st | 3.8 w/s |
+| Andrew | host | 2150 | 201.4 | 121 Hz | 7.5 st | 3.9 w/s |
+| Ellis | producer | 880 | 82.7 | 107 Hz | 9.2 st | 3.7 w/s |
+| Adam | producer | 433 | 42.8 | 115 Hz | 8.4 st | 4.0 w/s |
 
 Each folder holds 3-15 s clips, `reference.wav` (8-14 s conditioning clip),
 `dataset.wav` (~2 min pooled) and `metadata.jsonl`. One JSON line per clip:

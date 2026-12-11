@@ -86,6 +86,22 @@ episodes with them forever — all locally.
 | clone each voice + save the cast | `infinite_cast.py` | ~40 s |
 | write and render an episode | `/api/podcast` | ~45 s for 84 s of audio |
 
+The hardest version of this is an entire five-host show. `tools/perline.py`
+renders each line solo in that host's cloned voice, re-voices it against the
+same reference, matches the host's spectrum, fits the line to their real
+words/second, then mixes it into a room with breaths, back-channels and
+overlaps. The output is in `samples/`:
+
+| file | what |
+|---|---|
+| `podcast-5min-mia.m4a` | 5:00, 1057 words, five cloned voices, −16 LUFS |
+| `voice-check-mia.m4a` | 68 s: each host's real audio, then the clone |
+| `excerpt-70s.m4a` | 72 s from the middle, for judging five-way interplay |
+
+Measured identity against held-out corpus audio is 0.74–0.78 per host; the
+method and every number are in
+[reports/cloning-pitch-fix.md](reports/cloning-pitch-fix.md).
+
 Casts appear in the studio's **Cast** picker and in `GET /api/casts`;
 rendered episodes are kept under `data/podcasts/` and listed in the studio's
 **Recent episodes** panel and `GET /api/podcasts`, so they survive restarts.
@@ -93,13 +109,16 @@ Speaker separation is measurement-driven: `manifest.json` records each
 speaker's pitch, purity and clip scores, and `identify_hosts.py` names them
 from self-introductions in the audio. Every clone is then verified by
 speaker-embedding similarity against all sources — the current Waveform five
-match 5/5 (pitch within 6–16% of source). See [tools/README.md](tools/README.md).
+match 5/5 (pitch within 2% of source). See [tools/README.md](tools/README.md).
 
 ### From the same audio to a finetuning set
 
 ```bash
 .venv/bin/python tools/sort_hosts.py --out data/hosts --limit 5400
 .venv/bin/python tools/build_dataset.py --speakers data/hosts --out data/dataset
+# the two producer voices are sorted by pitch, not named: anchor them on clips
+# that identify themselves and drop producer-mic guests
+.venv/bin/python tools/relabel.py --write data/dataset/clean_fixed.jsonl
 .venv/bin/python tools/verify_dataset.py --dataset data/dataset
 ```
 

@@ -214,6 +214,9 @@ checkpoints as you go; a 20-checkpoint archive is ~160 GB for no benefit.
 # build the corpus from the lossless archive
 .venv/bin/python tools/sort_hosts.py --waveform 'data/waveform/*.flac' --limit 5400
 .venv/bin/python tools/build_dataset.py --speakers data/hosts --out data/dataset --force
+# the two producer voices are pitch-sorted, not named: re-anchor them and drop
+# producer-mic guests before this corpus is used for fine-tuning
+.venv/bin/python tools/relabel.py --write data/dataset/clean_fixed.jsonl
 .venv/bin/python tools/verify_dataset.py --dataset data/dataset
 
 # pack and push
