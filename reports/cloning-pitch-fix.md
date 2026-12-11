@@ -590,3 +590,61 @@ that column was **27.5 % low** -- the "Ellis at 92 Hz" figure in round five was
 this bug, not the voice. Resampled properly, the shipped renders read Marques
 106, Andrew 116, David 93, Ellis 98, Adam 110 Hz. That is also why round five
 concluded Ellis was the worst voice on register when he is the best.
+
+## Round seven: the mix was never the same twice
+
+Round six closed saying the next lever was temperature 0.9 with six takes. That
+run was launched and died after two hosts (Marques 96 takes, Andrew 54; then the
+box went away during David and the 20-minute idle autodown reaped it). RunPod had
+no H100 or H100-NVL capacity in any zone to resume it, so the two finished hosts
+were measured instead: at 0.9 the sampler moved dwell 5.0 and 2.0 points toward
+the corpus and halved line fall (Marques 3.3 → 1.7, Andrew 1.2 → 0.3, against
+2.8), while identity dropped 0.03 on both. One metric better, two worse. The
+remaining hosts were not worth a more expensive box.
+
+That left the timbre axis, which is local and needs no GPU. Chasing it turned up
+a bug first.
+
+**The mix is not reproducible.** Two runs of `perline.py mix` with the same
+takes, the same seed and the same flags produced per-host band profiles 2.4 dB
+apart, with single bands up to 7.6 dB. The cause is the back-channel stage:
+`line_for` calls the app's TTS at temperature 0.7, so all 21 in-gap and 15
+under-speech interjections came back different every process. Any A/B on this
+pipeline was therefore noise, including the first few in this round. Caching each
+back-channel to `data/bc/` on first synthesis makes a rerun identical to −85 dB
+relative, which is float rounding in the resampler.
+
+**The timbre trim.** With the mix stable, `tools/eqfix.py` measures the real
+corpus and the render with one band scheme (15 bands, 40 Hz–11 kHz, mean-zero
+per curve, loudest 60 % of frames) and reports the difference per host. The
+untouched pipeline is 3.1 dB mean absolute error: 3–8 dB hot at 6–11 kHz on four
+of five hosts, up to 11 dB shy at 120–180 Hz, and Ellis 5.9 dB hot at 40–80 Hz,
+which is the boom in "Ellis could be better". A −3.5 dB high shelf at 6.5 kHz, +2 dB
+below 250 Hz and −4 dB below 100 Hz on Ellis bring the mean to **2.4 dB**:
+
+| host | before | after |
+|---|---|---|
+| Marques | 2.91 | 2.02 |
+| Andrew | 3.57 | 2.58 |
+| David | 3.52 | 2.76 |
+| Ellis | 2.22 | 1.98 |
+| Adam | 3.39 | 2.64 |
+| **all** | **3.12** | **2.40** |
+
+Two attempts did worse and are worth recording. Correcting each host with its own
+curve, derived from the finished mix, measured 2.60: the mix delta includes the
+room bed and the overlaps, so the curve overshoots the takes (Ellis came out
+7 dB down at 4–5.6 kHz). Deriving per-host curves from the takes instead
+measured 2.33, still worse than one shared shelf, because nine turns per host
+carry about 1 dB of sampling noise (half-versus-half split, 0.45–1.36 dB). A
+shared shelf cannot overfit.
+
+One implementation trap: `scipy.signal.minimum_phase` of a symmetric FIR returns
+a filter with the *square root* of that FIR's magnitude, so a requested gain of
+g dB needs 2g dB of design gain. The first version delivered 47 % of every band
+change and looked like a broken measurement for an hour.
+
+Residual, for whoever picks this up: Adam is still 9 dB shy at 120–180 Hz and 5
+dB hot at 4–5.6 kHz. Correcting either alone makes the other worse, and the same
+nine-turn noise floor applies. This axis is close to its limit; the next real
+gain is a cleaner render, not more EQ.

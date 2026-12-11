@@ -23,9 +23,17 @@ $PY tools/pick.py --root "$ROOT" --pick "$TAG" \
 
 # 8 s of room after the last line, not 23: the plan lands at ~277 s, so a
 # 300 s pad would put a quarter-minute of fan noise on the end of the file.
+#
+# The shelves are the shipped timbre trim (round seven, see the report): the
+# clone is 3-8 dB hot above 6 kHz and 4-6 dB shy at 120-250 Hz against the
+# hosts' own recordings, and Ellis is boomy below 100 Hz. They are measured,
+# not tuned by ear. Omit them to hear the untrimmed pipeline.
 $PY tools/perline.py mix --episode data/hifi/episode.json --cache "$WK" \
     --out "$WK/direct.m4a" --sr 44100 --tempo 0.8 --gap-scale 0.8 \
-    --backchannels 0.5 --breaths 0.35 --pad-to 283
+    --backchannels 0.5 --breaths 0.35 --pad-to 283 \
+    --hshelf=-3.5:6500 \
+    --shelf Marques:2:250 --shelf Andrew:2:250 --shelf David:2:250 \
+    --shelf Ellis:-4:100 --shelf Ellis:2:250 --shelf Adam:2:250
 
 $PY tools/flowcheck.py --renders "$WK" --plan "$WK/plan.json" \
     --audio "$WK/direct.m4a"

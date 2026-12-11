@@ -103,6 +103,13 @@ Measured identity against held-out corpus audio is 0.70–0.81 per host; the
 method and every number are in
 [reports/cloning-pitch-fix.md](reports/cloning-pitch-fix.md).
 
+The voices carry a measured spectral trim, not a hand-tuned one: against the
+hosts' own recordings the clone ran 3–8 dB hot at 6–11 kHz and 4–6 dB shy at
+120–250 Hz, and Ellis was boomy below 100 Hz. The mix applies a −3.5 dB shelf
+above 6.5 kHz, +2 dB below 250 Hz and −4 dB below 100 Hz on Ellis, which cuts
+the mean band error from 3.1 to 2.4 dB. `tools/gpu/round6.sh` carries the exact
+flags and `tools/eqfix.py` is the measurement that produced them.
+
 The `-unwarp` file exists because two of the five hosts end each line 2–3
 semitones lower than their real clips do, and the fix — editing f0 with the
 WORLD vocoder, formants untouched — brings every host's line fall onto the

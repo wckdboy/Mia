@@ -37,6 +37,7 @@ PAN = {"Marques": -0.16, "Andrew": 0.30, "David": -0.34, "Ellis": 0.36, "Adam": 
 REVERB_DB = -18.0
 EARLY_DB = -16.0
 BLEED = 0.035
+FLOOR_SCALE = 1.5  # room bed under speech; set by --floor for A/B
 BREATH_DBFS = -34.0
 BC_GAIN_DB = -17.0
 BC_UNDER_DB = -25.0
@@ -301,7 +302,10 @@ def voice_drama(turns: list[dict], cast: dict[str, dict], cache: Path,
 # ---------------------------------------------------------------- timeline
 
 def build(items: list[dict], seconds: float, rng: np.random.Generator, *,
-          overlaps: bool, breaths: float, gap_scale: float = 1.0) -> tuple[list[dict], int, int]:
+          overlaps: bool, breaths: float, gap_scale: float = 1.0,
+          eq: Path | None = None, eq_amount: float = 1.0,
+          shelf: dict[str, list[tuple[float, float]]] | None = None,
+          hshelf: tuple[float, float] | None = None) -> tuple[list[dict], int, int]:
     import timbre
 
     placed, t_now, n_ov, n_br = [], 0.0, 0, 0
@@ -313,6 +317,19 @@ def build(items: list[dict], seconds: float, rng: np.random.Generator, *,
             y = timbre.match(y, it["speaker"], 1.0)
         except FileNotFoundError:
             pass
+        if eq is not None:
+            import eqfix
+
+            y = eqfix.apply(y, eqfix.curve(it["speaker"], eq_amount), SR)
+        if shelf and it["speaker"] in shelf:
+            import eqfix
+
+            for gain_db, fc in shelf[it["speaker"]]:
+                y = eqfix.lowshelf(y, SR, fc, gain_db)
+        if hshelf:
+            import eqfix
+
+            y = eqfix.highshelf(y, SR, hshelf[1], hshelf[0])
         if prev is None:
             gap = 0.12
         else:
@@ -427,17 +444,31 @@ def mix(placed: list[dict], total: int, rng: np.random.Generator, *,
                   json.loads((ROOT / "data/casts.json").read_text())["waveform-clones"]["hosts"]}
         eng = Engines()
 
+        bc_dir = ROOT / "data/bc"
+        bc_dir.mkdir(parents=True, exist_ok=True)
+
         def line_for(who: str, line: str, gain_db: float) -> np.ndarray:
-            raw = eng.synthesize(line, voices[who], engine="turbo", exaggeration=0.35)
-            tmp = Path(tempfile.mkdtemp()) / "bc.wav"
-            tmp.write_bytes(raw)
-            y = load_mono(tmp)
-            try:
-                import timbre as T
-                y = T.match(y, who, 1.0)
-            except FileNotFoundError:
-                pass
-            y = y * db_to_gain(gain_db)
+            # The engine samples at temperature 0.7, so the same line comes back
+            # different every process. Two runs of this script with the same
+            # takes and the same seed were 2.4 dB apart in every band, which made
+            # every A/B measurement here noise. Cache the first take on disk and
+            # a rerun is identical to the byte.
+            slug = "".join(c if c.isalnum() else "_" for c in line)[:24].strip("_")
+            cache_path = bc_dir / f"{who.lower()}-{slug}-{int(gain_db)}.wav"
+            if cache_path.exists():
+                y = load_mono(cache_path)
+            else:
+                raw = eng.synthesize(line, voices[who], engine="turbo", exaggeration=0.35)
+                tmp = Path(tempfile.mkdtemp()) / "bc.wav"
+                tmp.write_bytes(raw)
+                y = load_mono(tmp)
+                try:
+                    import timbre as T
+                    y = T.match(y, who, 1.0)
+                except FileNotFoundError:
+                    pass
+                y = y * db_to_gain(gain_db)
+                sf.write(str(cache_path), y, SR, subtype="PCM_24")
             n = int(0.012 * SR)
             y[:n] *= np.linspace(0, 1, n, dtype=np.float32)
             y[-n:] *= np.linspace(1, 0, n, dtype=np.float32)
@@ -524,8 +555,8 @@ def mix(placed: list[dict], total: int, rng: np.random.Generator, *,
     # The bed is what a gap sounds like when nobody is talking. At 0.8 the
     # episode floor sat ~4 dB below a real Waveform episode's, so every pause
     # was a hole rather than room tone -- the "choppy" half of choppy-and-flat.
-    left += wet_l * g + floor_l * 1.5 + bleed * 0.25
-    right += wet_r * g + floor_r * 1.5 + bleed * 0.25
+    left += wet_l * g + floor_l * FLOOR_SCALE + bleed * 0.25
+    right += wet_r * g + floor_r * FLOOR_SCALE + bleed * 0.25
     return np.stack([left, right], axis=1), n_bc
 
 
@@ -550,6 +581,23 @@ def cmd_voice(args) -> int:
     cache = Path(args.cache)
     voice_drama(turns, cast, cache, args.fresh)
     return 0
+
+
+def _one(spec: str | None) -> tuple[float, float] | None:
+    """Parse --hshelf DB:HZ into (gain, fc)."""
+    if not spec:
+        return None
+    gain, fc = spec.split(":")
+    return float(gain), float(fc)
+
+
+def _shelf(specs) -> dict[str, list[tuple[float, float]]]:
+    """Parse --shelf HOST:GAIN_DB:FC into {host: [(gain, fc), ...]}."""
+    out: dict[str, list[tuple[float, float]]] = {}
+    for spec in specs or []:
+        who, gain, fc = spec.split(":")
+        out.setdefault(who, []).append((float(gain), float(fc)))
+    return out
 
 
 def cmd_mix(args) -> int:
@@ -577,7 +625,11 @@ def cmd_mix(args) -> int:
 
     rng = np.random.default_rng(args.seed)
     placed, n_ov, n_br = build(items, 0.0, rng, overlaps=True,
-                                breaths=args.breaths, gap_scale=args.gap_scale)
+                                breaths=args.breaths, gap_scale=args.gap_scale,
+                                eq=(Path(args.eq) if args.eq else None),
+                                eq_amount=args.eq_amount,
+                                shelf=_shelf(getattr(args, "shelf", None)),
+                                hshelf=_one(getattr(args, "hshelf", None)))
     total = max(int((p["start"] + len(p["y"]) / SR) * SR) for p in placed) + int(1.2 * SR)
     print(f"overlaps: {n_ov}, breaths: {n_br}, {total/SR:.1f}s", flush=True)
 
@@ -634,6 +686,14 @@ def main() -> int:
                            help="multiply every pause; 1 is the measured distribution")
             p.add_argument("--pad-to", type=float, default=0.0,
                            help="extend with room tone to this many seconds")
+            p.add_argument("--shelf", action="append", default=[], metavar="HOST:DB:HZ",
+                           help="low shelf on one host, e.g. Ellis:-4:100")
+            p.add_argument("--hshelf", default="", metavar="DB:HZ",
+                           help="high shelf on every host, e.g. -2.5:7000")
+            p.add_argument("--eq", default="",
+                           help="per-host spectral correction (tools/eqfix.py delta)")
+            p.add_argument("--eq-amount", type=float, default=1.0,
+                           help="scale the correction; 1 cancels the measured delta")
             p.add_argument("--sr", type=int, default=None,
                            help="mix rate; 24000 is ChatterboxVC's ceiling, "
                                 "44100 keeps a direct 44.1 kHz render intact")
