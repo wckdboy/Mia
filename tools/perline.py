@@ -48,7 +48,8 @@ def db_to_gain(db: float) -> float:
     return float(10 ** (db / 20.0))
 
 
-def load_mono(path: Path, sr: int = SR) -> np.ndarray:
+def load_mono(path: Path, sr: int | None = None) -> np.ndarray:
+    sr = sr or SR
     import subprocess
 
     tmp = Path(tempfile.mkdtemp()) / "x.wav"
@@ -114,14 +115,46 @@ def cut_off(text: str) -> bool:
 TARGET_WPS = {"Marques": 4.08, "Andrew": 3.87, "David": 3.80,
               "Ellis": 3.85, "Adam": 3.93}
 
+# Real hosts do not hold one rate. Across a host's own corpus the 10th and 90th
+# percentile of words/second sit ~20 % either side of the median, because a
+# reaction is clipped and a careful explanation is not. Fitting every line to
+# exactly the median removes that, which reads as a metronome. Each turn gets a
+# target drawn from a seeded spread instead, and the strength only shrinks the
+# correction, so Drama's own variation survives.
+WPS_SIGMA = 0.12
 
-def fit_tempo(y: np.ndarray, words: int, speaker: str, strength: float) -> np.ndarray:
-    """Speed a rendered turn up (pitch preserved) toward the host's real rate.
+# The fitted median is still a touch quicker than the hosts sound to a
+# listener, because a clipped clip reads faster than a whole sentence. Nudge
+# every target down a few percent so the base pace is unhurried and the
+# spread above/below it does the emphasis.
+PACE_SCALE = 0.94
+
+
+def turn_target(speaker: str, text: str, index: int) -> float:
+    base = TARGET_WPS.get(speaker)
+    if not base:
+        return 0.0
+    words = len(text.split())
+    z = np.random.default_rng(1000 + index * 37 + sum(map(ord, speaker))).standard_normal()
+    # short reactions are quicker; a trailing thought is slower
+    bias = 0.0
+    if words <= 7:
+        bias -= 0.05
+    if cut_off(text):
+        bias += 0.06
+    if text.count(",") >= 3 or words >= 30:
+        bias += 0.05
+    return base * PACE_SCALE * (1.0 + bias + WPS_SIGMA * float(np.clip(z, -1.8, 1.8)))
+
+
+def fit_tempo(y: np.ndarray, words: int, speaker: str, strength: float,
+              target: float = 0.0) -> np.ndarray:
+    """Speed a rendered turn (pitch preserved) toward this line's target rate.
 
     ffmpeg's WSOLA (`atempo`) keeps the voice intact far better than a phase
     vocoder: same identity score drop is ~0.03 instead of ~0.10.
     """
-    tgt = TARGET_WPS.get(speaker)
+    tgt = target or TARGET_WPS.get(speaker)
     if not tgt or strength <= 0 or words < 3:
         return y
     dur = len(y) / SR
@@ -215,7 +248,7 @@ def voice_drama(turns: list[dict], cast: dict[str, dict], cache: Path,
 # ---------------------------------------------------------------- timeline
 
 def build(items: list[dict], seconds: float, rng: np.random.Generator, *,
-          overlaps: bool, breaths: float) -> tuple[list[dict], int, int]:
+          overlaps: bool, breaths: float, gap_scale: float = 1.0) -> tuple[list[dict], int, int]:
     import timbre
 
     placed, t_now, n_ov, n_br = [], 0.0, 0, 0
@@ -241,11 +274,25 @@ def build(items: list[dict], seconds: float, rng: np.random.Generator, *,
                 gap = -rng.uniform(0.08, 0.20)
                 n_ov += 1
             else:
-                gap = rng.uniform(0.22, 0.46)
-                if prev["speaker"] != it["speaker"] and len(prev["text"].split()) > 18:
-                    gap += rng.uniform(0.05, 0.2)
+                # Real conversation is not evenly spaced: quick banter, then a
+                # beat while someone thinks or the topic turns. Measured on the
+                # corpus, gaps between turns have a median near 1 s and a long
+                # tail to 3 s; ours used to be a flat 0.2-0.5 s everywhere,
+                # which is what made the episode feel rushed.
+                u = rng.random()
+                if u < 0.24:
+                    gap = rng.uniform(0.16, 0.36)
+                elif u < 0.74:
+                    gap = rng.uniform(0.42, 0.92)
+                else:
+                    gap = rng.uniform(1.05, 2.30)
+                if prev["speaker"] != it["speaker"]:
+                    gap = max(gap, 0.42)
+                    if len(prev["text"].split()) > 18:
+                        gap += rng.uniform(0.10, 0.35)
                 if head.startswith(("okay", "so", "now")) and prev["speaker"] != it["speaker"]:
-                    gap += rng.uniform(0.15, 0.3)
+                    gap += rng.uniform(0.20, 0.45)
+                gap *= gap_scale
         start = max(t_now + gap, 0.0)
         if breaths > 0 and prev is not None and start - t_now > 0.42 and rng.random() < breaths:
             b = breath(rng, 0.15 + 0.09 * rng.random())
@@ -465,11 +512,12 @@ def cmd_mix(args) -> int:
     if args.tempo > 0:
         for it in items:
             it["y"] = fit_tempo(trim(load_mono(it["wav"])), len(it["text"].split()),
-                                it["speaker"], args.tempo)
+                                it["speaker"], args.tempo,
+                                turn_target(it["speaker"], it["text"], it["index"]))
 
     rng = np.random.default_rng(args.seed)
-    placed, n_ov, n_br = build(items, 0.0, rng,
-                                overlaps=True, breaths=args.breaths)
+    placed, n_ov, n_br = build(items, 0.0, rng, overlaps=True,
+                                breaths=args.breaths, gap_scale=args.gap_scale)
     total = max(int((p["start"] + len(p["y"]) / SR) * SR) for p in placed) + int(1.2 * SR)
     print(f"overlaps: {n_ov}, breaths: {n_br}, {total/SR:.1f}s", flush=True)
 
@@ -522,9 +570,16 @@ def main() -> int:
             p.add_argument("--breaths", type=float, default=0.3)
             p.add_argument("--tempo", type=float, default=0.9,
                            help="0 = leave Drama's pace, 1 = fit the host's real words/s")
+            p.add_argument("--gap-scale", type=float, default=1.0,
+                           help="multiply every pause; 1 is the measured distribution")
             p.add_argument("--pad-to", type=float, default=0.0,
                            help="extend with room tone to this many seconds")
+            p.add_argument("--sr", type=int, default=None,
+                           help="mix rate; 24000 is ChatterboxVC's ceiling, "
+                                "44100 keeps a direct 44.1 kHz render intact")
     args = ap.parse_args()
+    global SR
+    SR = getattr(args, "sr", None) or SR
     return {"render": cmd_render, "voice": cmd_voice, "mix": cmd_mix}[args.cmd](args)
 
 

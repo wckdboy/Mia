@@ -1,0 +1,25 @@
+# Second pass on the box tasks/mia-s2.yaml provisioned. It exists because both
+# defects the first run hit (tied-embedding LoRA, one-GPU VQ extraction) are
+# fixed faster on a live machine than by re-provisioning.
+#
+#   sky exec gk-mia-s2 tasks/mia-s2-train.yaml \
+#       --env GK_MAX_HOURS=4h --secret HF_TOKEN="$(cat ~/.cache/huggingface/token)"
+#
+# No resources block: the cluster already exists, and SkyPilot takes these
+# settings from the running one.
+
+workdir: tools/gpu
+
+envs:
+  HOSTS: "Marques,Andrew,David,Ellis,Adam"
+  STEPS: "1200"
+  PICK: "800,1200"
+  HF_REPO: "wckdboy/mia-s2"
+
+secrets:
+  HF_TOKEN: null
+
+run: |
+  set -euo pipefail
+  # hard stop well inside the 5 h job limit on the cluster
+  timeout 13800 bash run_pipeline.sh

@@ -240,7 +240,7 @@ def master(wav: Path, out: Path) -> dict:
     else:
         af = "loudnorm=I=-16:TP=-1:LRA=11"
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(wav),
-                    "-af", af, "-ar", "48000", "-c:a", "aac", "-b:a", "192k",
+                    "-af", af, "-ar", "48000", "-c:a", "aac", "-b:a", "256k",
                     str(out)], check=True)
     return m
 

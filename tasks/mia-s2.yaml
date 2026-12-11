@@ -1,0 +1,152 @@
+# Per-host LoRA fine-tune of Fish Audio S2-Pro on the Waveform corpus, then a
+# render of the episode turns for each checkpoint. Launch through gk:
+#
+#   gpukit plan tasks/mia-s2.yaml --hours 5 --gpus H100:1
+#   gpukit launch tasks/mia-s2.yaml --name mia-s2 --hours 5 --gpus H100:1 --approved
+#
+# Everything the box needs is in data/hifi/gpu-bundle.tar.gz (44.1 kHz clips,
+# one reference per host, the episode script). The workdir is tools/gpu only, so
+# the 31 GB repo is not rsynced.
+
+resources:
+  infra: runpod
+  # H100 secure is out of stock far more often than not; SkyPilot takes the
+  # cheapest of these that has a host, and gk prices the worst case.
+  accelerators: {H100-NVL:1, H100:1, H200-SXM:1}
+  # base 11 GB + one merged copy 11 GB + venv + clips + renders ~= 32 GB
+  disk_size: 50
+
+workdir: tools/gpu
+
+file_mounts:
+  /data/bundle.tar.gz: data/hifi/gpu-bundle.tar.gz
+
+envs:
+  HOSTS: "Marques,Andrew,David,Ellis,Adam"
+  STEPS: "1200"
+  PICK: "800,1200"
+  # Pushed after every host so a preemption or a missed gk pull costs one host,
+  # not the run. Private dataset repo; HF_TOKEN below authenticates the push.
+  HF_REPO: "wckdboy/mia-s2"
+
+secrets:
+  HF_TOKEN: null
+
+setup: |
+  set -euo pipefail
+  apt-get update -qq && apt-get install -y -qq ffmpeg git portaudio19-dev >/dev/null
+  command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
+  export PATH="$HOME/.local/bin:$PATH"
+  uv venv --python 3.12 ~/venv 2>/dev/null || true
+  export PATH="$HOME/venv/bin:$PATH"
+  # torch first, from the CUDA index, so nothing later can swap in a CPU build
+  uv pip install --python ~/venv/bin/python torch==2.8.0 torchaudio==2.8.0 \
+      --index-url https://download.pytorch.org/whl/cu126
+  # Core stack, pinned. Resolved before fish-speech is installed: its editable
+  # metadata drags in a legacy `transformers` pin that then needs a Rust build
+  # for tokenizers 0.10.3 and fails setup.
+  uv pip install --python ~/venv/bin/python \
+      numpy "transformers==4.57.3" "tokenizers==0.22.2" datasets==2.18.0 \
+      lightning hydra-core tensorboard natsort einops librosa rich loguru \
+      loralib pyrootutils resampy "einx[torch]==0.2.2" zstandard pydub pyaudio \
+      "tiktoken>=0.8" "pydantic==2.9.2" cachetools safetensors ormsgpack \
+      "huggingface_hub[cli]" soundfile hf_transfer click
+  # descript's codec pulls audiotools, which pins protobuf<3.20 and drags a
+  # 2021 transformers; take the two packages and their runtime imports by hand.
+  uv pip install --python ~/venv/bin/python --no-deps \
+      descript-audio-codec descript-audiotools
+  uv pip install --python ~/venv/bin/python \
+      argbind torchcrepe julius pyloudnorm colorlog flatten-dict ffmpy \
+      importlib_resources matplotlib scipy randomname tqdm soundfile
+  git clone -q --depth 1 --branch v2.0.0-beta \
+      https://github.com/fishaudio/fish-speech ~/fish-speech 2>/dev/null || true
+  uv pip install --python ~/venv/bin/python -e ~/fish-speech --no-deps
+  ~/venv/bin/python - <<'EOF'
+  import torch, transformers, dac, audiotools
+  print("torch", torch.__version__, "cuda", torch.cuda.is_available())
+  print("transformers", transformers.__version__)
+  assert torch.cuda.is_available(), "no GPU visible"
+  EOF
+  hf download fishaudio/s2-pro --local-dir ~/fish-speech/checkpoints/s2-pro
+  du -sh ~/fish-speech/checkpoints/s2-pro
+
+run: |
+  set -euo pipefail
+  export PATH="$HOME/venv/bin:$PATH"
+  nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
+  cd ~/fish-speech
+  mkdir -p data
+  tar -xzf /data/bundle.tar.gz -C data
+  ls data/train/clips
+  OUT=$HOME/sky_workdir/outputs
+  mkdir -p "$OUT"
+
+  # 0. Smoke: one turn, zero-shot, before any dataset work. Catches a broken
+  #    checkout, a codec mismatch or a silent CPU torch in two minutes.
+  echo "== smoke"
+  ~/venv/bin/python "$HOME/sky_workdir/render_s2.py" \
+      --checkpoint checkpoints/s2-pro --episode data/episode.json \
+      --refs data/refs/marques --host Marques --out "$OUT/smoke" --only 0
+  ~/venv/bin/python - <<'EOF'
+  import soundfile as sf, pathlib
+  p = pathlib.Path.home() / "sky_workdir/outputs/smoke/000.wav"
+  assert p.exists(), "smoke render produced no file"
+  d = sf.info(str(p)).duration
+  print(f"smoke: {d:.2f}s {sf.info(str(p)).samplerate} Hz")
+  assert d > 1.0, "smoke render is empty"
+  EOF
+  rm -rf "$OUT/smoke"
+
+  # 1. VQ tokens + protobuf, one dataset per host
+  for h in $(echo $HOSTS | tr ',' ' '); do
+    echo "== dataset $h"
+    ~/venv/bin/python tools/vqgan/extract_vq.py "data/train/clips/$h" \
+        --num-workers 4 --batch-size 16 --config-name modded_dac_vq \
+        --checkpoint-path checkpoints/s2-pro/codec.pth
+    ~/venv/bin/python tools/llama/build_dataset.py --input "data/train/clips/$h" \
+        --output "data/protos/$h" --text-extension .lab --num-workers 8
+  done
+
+  # 2. LoRA per host. S2-Pro has tokenizer.json, not tokenizer.tiktoken, so the
+  #    tokenizer path is the model directory itself.
+  for h in $(echo $HOSTS | tr ',' ' '); do
+    echo "== train $h"
+    ~/venv/bin/python fish_speech/train.py --config-name text2semantic_finetune \
+        project=$h pretrained_ckpt_path=checkpoints/s2-pro \
+        tokenizer.model_path=checkpoints/s2-pro \
+        trainer.max_steps=$STEPS \
+        callbacks.model_checkpoint.save_top_k=10 \
+        train_dataset.proto_files="[data/protos/$h]" \
+        val_dataset.proto_files="[data/protos/$h]" \
+        +lora@model.model.lora_config=r_8_alpha_16 || echo "TRAIN FAILED $h"
+    # adapters are small; save them the moment they exist
+    hf upload "$HF_REPO" "results/$h" "ckpt/$h" --repo-type dataset --private \
+        >/dev/null 2>&1 || echo "upload failed: ckpt/$h"
+  done
+
+  # 3+4. zero-shot baseline, then merge each checkpoint, render it, delete it.
+  #      One merged model is ~11 GB and a 50 GB container disk holds one at a
+  #      time alongside the base weights and the corpus.
+  for h in $(echo $HOSTS | tr ',' ' '); do
+    lc=$(echo "$h" | tr 'A-Z' 'a-z')
+    echo "== render $h (zero-shot)"
+    ~/venv/bin/python "$HOME/sky_workdir/render_s2.py" \
+        --checkpoint checkpoints/s2-pro --episode data/episode.json \
+        --refs "data/refs/$lc" --host "$h" --out "$OUT/$h-zero"
+    for s in $(echo $PICK | tr ',' ' '); do
+      ck=$(printf "results/%s/checkpoints/step_%09d.ckpt" "$h" "$s")
+      [ -f "$ck" ] || { echo "missing $ck"; continue; }
+      echo "== render $h step $s"
+      ~/venv/bin/python tools/llama/merge_lora.py --lora-config r_8_alpha_16 \
+          --base-weight checkpoints/s2-pro --lora-weight "$ck" \
+          --output "checkpoints/s2-$h-$s"
+      cp checkpoints/s2-pro/codec.pth "checkpoints/s2-$h-$s/"
+      ~/venv/bin/python "$HOME/sky_workdir/render_s2.py" \
+          --checkpoint "checkpoints/s2-$h-$s" --episode data/episode.json \
+          --refs "data/refs/$lc" --host "$h" --out "$OUT/$h-$s"
+      rm -rf "checkpoints/s2-$h-$s"
+    done
+    hf upload "$HF_REPO" "$OUT" "renders" --repo-type dataset --private \
+        >/dev/null 2>&1 || echo "upload failed: renders/$h"
+  done
+  du -sh "$OUT"; find "$OUT" -name '*.wav' | wc -l
