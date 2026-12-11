@@ -1,0 +1,70 @@
+# Second pass on the machine tasks/mia-s2-render.yaml provisioned. The launch
+# job died at the first merge: merge_lora goes through the same setup_lora()
+# the trainer does, so the tied-head patch must be applied before a merge too.
+# Setup, the base weights and the adapter download already happened; this only
+# re-uploads the workdir and reruns the run block.
+#
+#   sky exec gk-mia-r3 tasks/mia-s2-render-retry.yaml --workdir tools/gpu
+
+workdir: tools/gpu
+
+envs:
+  HOSTS: "Marques,Andrew,David,Ellis,Adam"
+  STEP: "200"
+  TAKES: "3"
+  TEMP: "0.7"
+  TAG: "-r3"
+  HF_REPO: "wckdboy/mia-s2"
+
+run: |
+  set -euo pipefail
+  export PATH="$HOME/venv/bin:$PATH"
+  cd ~/fish-speech
+  git checkout -- fish_speech/models/text2semantic/lora.py 2>/dev/null || true
+  "$HOME/venv/bin/python" "$HOME/sky_workdir/patch_fishspeech.py"
+  mkdir -p data
+  tar -xzf /data/render-bundle.tar.gz -C data 2>/dev/null || echo "bundle already extracted"
+  ls data/refs/marques
+
+  for h in $(echo "$HOSTS" | tr ',' ' '); do
+    [ -d "results/$h" ] || { echo "no adapter for $h at results/$h"; exit 1; }
+  done
+
+  echo "== smoke"
+  ~/venv/bin/python "$HOME/sky_workdir/render_s2.py" \
+      --checkpoint checkpoints/s2-pro --episode data/episode.json \
+      --refs data/refs/marques --host Marques --out "$HOME/sky_workdir/outputs/smoke" \
+      --only 0
+  ~/venv/bin/python - <<'EOF'
+  import soundfile as sf, pathlib
+  p = pathlib.Path.home() / "sky_workdir/outputs/smoke/000.wav"
+  assert p.exists(), "smoke render produced no file"
+  print(f"smoke: {sf.info(str(p)).duration:.2f}s {sf.info(str(p)).samplerate} Hz")
+  assert sf.info(str(p)).duration > 1.0
+  EOF
+  rm -rf "$HOME/sky_workdir/outputs/smoke"
+
+  OUT="$HOME/sky_workdir/outputs"
+  mkdir -p "$OUT"
+  for h in $(echo "$HOSTS" | tr ',' ' '); do
+    lc=$(echo "$h" | tr 'A-Z' 'a-z')
+    ck=$(printf "results/%s/checkpoints/step_%09d.ckpt" "$h" "$STEP")
+    [ -f "$ck" ] || { echo "missing $ck"; continue; }
+    echo "== merge+render $h step $STEP $(date -u +%H:%M:%S)"
+    rm -rf "checkpoints/s2-$h-$STEP"
+    ~/venv/bin/python tools/llama/merge_lora.py --lora-config r_8_alpha_16 \
+        --base-weight checkpoints/s2-pro --lora-weight "$ck" \
+        --output "checkpoints/s2-$h-$STEP"
+    cp checkpoints/s2-pro/codec.pth "checkpoints/s2-$h-$STEP/"
+    ~/venv/bin/python "$HOME/sky_workdir/render_s2.py" \
+        --checkpoint "checkpoints/s2-$h-$STEP" --episode data/episode.json \
+        --refs "data/refs/$lc" --host "$h" --out "$OUT/$h-$STEP$TAG" \
+        --takes "$TAKES" --temperature "$TEMP"
+    rm -rf "checkpoints/s2-$h-$STEP"
+    hf upload "$HF_REPO" "$OUT/$h-$STEP$TAG" "renders/$h-$STEP$TAG" \
+        --repo-type dataset --private >/dev/null 2>&1 \
+        || echo "upload failed: renders/$h-$STEP$TAG (pull with gk)"
+  done
+
+  du -sh "$OUT"; find "$OUT" -name '*.wav' | wc -l
+  date -u

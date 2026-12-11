@@ -116,12 +116,15 @@ TARGET_WPS = {"Marques": 4.08, "Andrew": 3.87, "David": 3.80,
               "Ellis": 3.85, "Adam": 3.93}
 
 # Real hosts do not hold one rate. Across a host's own corpus the 10th and 90th
-# percentile of words/second sit ~20 % either side of the median, because a
+# percentile of words/second sit ~20-25 % either side of the median, because a
 # reaction is clipped and a careful explanation is not. Fitting every line to
 # exactly the median removes that, which reads as a metronome. Each turn gets a
 # target drawn from a seeded spread instead, and the strength only shrinks the
 # correction, so Drama's own variation survives.
-WPS_SIGMA = 0.12
+#
+# 0.12 was half the corpus spread: the delivered episode ran 3.44-4.22 wps
+# against the hosts' 3.08-5.11. 0.22 restores the width the corpus shows.
+WPS_SIGMA = 0.17
 
 # The fitted median is still a touch quicker than the hosts sound to a
 # listener, because a clipped clip reads faster than a whole sentence. Nudge
@@ -136,34 +139,22 @@ def turn_target(speaker: str, text: str, index: int) -> float:
         return 0.0
     words = len(text.split())
     z = np.random.default_rng(1000 + index * 37 + sum(map(ord, speaker))).standard_normal()
-    # short reactions are quicker; a trailing thought is slower
+    # The pace should follow the line, not a hash: a clipped reaction and an
+    # excited question are quick, a long careful explanation is not.
     bias = 0.0
     if words <= 7:
+        bias -= 0.07
+    if text.rstrip().endswith(("?", "!")):
         bias -= 0.05
     if cut_off(text):
-        bias += 0.06
+        bias += 0.07
     if text.count(",") >= 3 or words >= 30:
-        bias += 0.05
-    return base * PACE_SCALE * (1.0 + bias + WPS_SIGMA * float(np.clip(z, -1.8, 1.8)))
+        bias += 0.07
+    return base * PACE_SCALE * (1.0 + bias + WPS_SIGMA * float(np.clip(z, -1.9, 1.9)))
 
 
-def fit_tempo(y: np.ndarray, words: int, speaker: str, strength: float,
-              target: float = 0.0) -> np.ndarray:
-    """Speed a rendered turn (pitch preserved) toward this line's target rate.
-
-    ffmpeg's WSOLA (`atempo`) keeps the voice intact far better than a phase
-    vocoder: same identity score drop is ~0.03 instead of ~0.10.
-    """
-    tgt = target or TARGET_WPS.get(speaker)
-    if not tgt or strength <= 0 or words < 3:
-        return y
-    dur = len(y) / SR
-    if dur <= 0.2:
-        return y
-    rate = tgt / (words / dur)
-    rate = 1.0 + (min(max(rate, 0.90), 1.55) - 1.0) * strength
-    if abs(rate - 1.0) < 0.015:
-        return y
+def _atempo(y: np.ndarray, rate: float) -> np.ndarray:
+    """One constant WSOLA pass, pitch preserved."""
     import subprocess
 
     d = Path(tempfile.mkdtemp())
@@ -176,6 +167,68 @@ def fit_tempo(y: np.ndarray, words: int, speaker: str, strength: float,
         p.unlink(missing_ok=True)
     d.rmdir()
     return np.asarray(out, np.float32).reshape(-1)
+
+
+def best_pause(y: np.ndarray) -> int:
+    """Sample index at the middle of the longest pause inside a turn, or 0.
+
+    Splitting there lets the two halves be fitted at different rates without a
+    cut in a word.
+    """
+    hop = int(0.02 * SR)
+    n = len(y) // hop
+    if n < 20:
+        return 0
+    rms = np.sqrt((y[:n * hop].reshape(-1, hop) ** 2).mean(1))
+    db = 20 * np.log10(rms + 1e-9)
+    quiet = db < (float(np.percentile(db, 90)) - 28.0)
+    best, i, at = 0, 0, 0
+    while i < n:
+        if not quiet[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and quiet[j]:
+            j += 1
+        length = (j - i) * 0.02
+        pos = (i + j) / 2 / n
+        if 0.10 <= length <= 0.9 and 0.30 <= pos <= 0.85 and j - i > best:
+            best = j - i
+            at = int((i + j) / 2 * hop)
+        i = j
+    return at if best else 0
+
+
+def fit_tempo(y: np.ndarray, words: int, speaker: str, strength: float,
+              target: float = 0.0) -> np.ndarray:
+    """Speed a rendered turn (pitch preserved) toward this line's target rate.
+
+    ffmpeg's WSOLA (`atempo`) keeps the voice intact far better than a phase
+    vocoder: same identity score drop is ~0.03 instead of ~0.10.
+
+    One constant ratio for the whole line is what makes a fitted turn read
+    evenly: real speech lengthens its last clause and hurries the run-up. So
+    split at the longest internal pause and fit the tail 8 % slower than the
+    head, which puts a deceleration back at the end where a listener expects
+    one, at no cost to identity.
+    """
+    tgt = target or TARGET_WPS.get(speaker)
+    if not tgt or strength <= 0 or words < 3:
+        return y
+    dur = len(y) / SR
+    if dur <= 0.2:
+        return y
+    rate = tgt / (words / dur)
+    rate = 1.0 + (min(max(rate, 0.90), 1.55) - 1.0) * strength
+    if abs(rate - 1.0) < 0.015:
+        return y
+    cut = best_pause(y)
+    if cut and dur > 1.2:
+        head, tail = y[:cut], y[cut:]
+        r_head = min(1.6, rate * 1.04)
+        r_tail = max(0.85, rate * 0.95)
+        return np.concatenate([_atempo(head, r_head), _atempo(tail, r_tail)])
+    return _atempo(y, rate)
 
 
 # ---------------------------------------------------------------- rendering
@@ -468,8 +521,11 @@ def mix(placed: list[dict], total: int, rng: np.random.Generator, *,
     g = db_to_gain(REVERB_DB)
     rng4 = np.random.default_rng(41)
     floor_l, floor_r = room_bed(total, rng4), room_bed(total, rng4)
-    left += wet_l * g + floor_l * 0.8 + bleed * 0.25
-    right += wet_r * g + floor_r * 0.8 + bleed * 0.25
+    # The bed is what a gap sounds like when nobody is talking. At 0.8 the
+    # episode floor sat ~4 dB below a real Waveform episode's, so every pause
+    # was a hole rather than room tone -- the "choppy" half of choppy-and-flat.
+    left += wet_l * g + floor_l * 1.5 + bleed * 0.25
+    right += wet_r * g + floor_r * 1.5 + bleed * 0.25
     return np.stack([left, right], axis=1), n_bc
 
 

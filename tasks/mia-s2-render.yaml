@@ -1,0 +1,131 @@
+# Render-only pass on a fresh box: no training, no dataset build. The adapters
+# from the round-five run are on the Hub (ckpt/<host>), so all this has to do is
+# merge each one and re-render the episode with *two* references per host,
+# rotated per turn.
+#
+# Why: one reference stamps one prosodic shape on every line -- the line enters
+# at the reference's onset pitch and falls to a terminal, so each turn boundary
+# jumps up a median 4.6 semitones. Alternating references breaks that shared
+# contour without changing timbre.
+#
+#   gpukit plan tasks/mia-s2-render.yaml --hours 2 --gpus H100-NVL:1
+#   gpukit launch tasks/mia-s2-render.yaml --name mia-r3 --hours 2 \
+#       --gpus H100-NVL:1 --approved
+#
+# Everything the box needs is in data/hifi/render-bundle.tar.gz (episode script
+# and both 44.1 kHz references per host).
+
+resources:
+  infra: runpod
+  accelerators: {H100-NVL:1, H100:1, H200-SXM:1}
+  # base 11 GB + one merged copy 11 GB + venv + renders ~= 30 GB
+  disk_size: 50
+
+workdir: tools/gpu
+
+file_mounts:
+  /data/render-bundle.tar.gz: data/hifi/render-bundle.tar.gz
+
+envs:
+  HOSTS: "Marques,Andrew,David,Ellis,Adam"
+  STEP: "200"
+  TAKES: "3"
+  TEMP: "0.7"
+  TAG: "-r3"
+  HF_REPO: "wckdboy/mia-s2"
+
+secrets:
+  HF_TOKEN: null
+
+setup: |
+  set -euo pipefail
+  apt-get update -qq && apt-get install -y -qq ffmpeg git portaudio19-dev >/dev/null
+  command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
+  export PATH="$HOME/.local/bin:$PATH"
+  uv venv --python 3.12 ~/venv 2>/dev/null || true
+  export PATH="$HOME/venv/bin:$PATH"
+  uv pip install --python ~/venv/bin/python torch==2.8.0 torchaudio==2.8.0 \
+      --index-url https://download.pytorch.org/whl/cu126
+  uv pip install --python ~/venv/bin/python \
+      numpy "transformers==4.57.3" "tokenizers==0.22.2" datasets==2.18.0 \
+      lightning hydra-core tensorboard natsort einops librosa rich loguru \
+      loralib pyrootutils resampy "einx[torch]==0.2.2" zstandard pydub pyaudio \
+      "tiktoken>=0.8" "pydantic==2.9.2" cachetools safetensors ormsgpack \
+      "huggingface_hub[cli]" soundfile hf_transfer click
+  uv pip install --python ~/venv/bin/python --no-deps \
+      descript-audio-codec descript-audiotools
+  uv pip install --python ~/venv/bin/python \
+      argbind torchcrepe julius pyloudnorm colorlog flatten-dict ffmpy \
+      importlib_resources matplotlib scipy randomname tqdm soundfile
+  git clone -q --depth 1 --branch v2.0.0-beta \
+      https://github.com/fishaudio/fish-speech ~/fish-speech 2>/dev/null || true
+  uv pip install --python ~/venv/bin/python -e ~/fish-speech --no-deps
+  ~/venv/bin/python - <<'EOF'
+  import torch
+  print("torch", torch.__version__, "cuda", torch.cuda.is_available())
+  assert torch.cuda.is_available(), "no GPU visible"
+  EOF
+  hf download fishaudio/s2-pro --local-dir ~/fish-speech/checkpoints/s2-pro
+  du -sh ~/fish-speech/checkpoints/s2-pro
+
+run: |
+  set -euo pipefail
+  export PATH="$HOME/venv/bin:$PATH"
+  nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
+  cd ~/fish-speech
+  # merge_lora goes through the same setup_lora() the trainer does, so the
+  # tied-head fix has to be in place before a merge, not only before training.
+  git checkout -- fish_speech/models/text2semantic/lora.py 2>/dev/null || true
+  "$HOME/venv/bin/python" "$HOME/sky_workdir/patch_fishspeech.py"
+  mkdir -p data
+  tar -xzf /data/render-bundle.tar.gz -C data
+  ls data/refs/marques
+
+  # adapters from the round-five run; small next to the 11 GB base
+  echo "== pull adapters $(date -u +%H:%M:%S)"
+  hf download "$HF_REPO" --repo-type dataset --include "ckpt/*" \
+      --local-dir "$HOME/adapters" >/dev/null
+  mkdir -p results
+  for h in $(echo "$HOSTS" | tr ',' ' '); do
+    cp -r "$HOME/adapters/ckpt/$h" "results/$h"
+    ls "results/$h/checkpoints"
+  done
+
+  # smoke: one turn, two references present, before the long loop
+  echo "== smoke"
+  ~/venv/bin/python "$HOME/sky_workdir/render_s2.py" \
+      --checkpoint checkpoints/s2-pro --episode data/episode.json \
+      --refs data/refs/marques --host Marques --out "$HOME/sky_workdir/outputs/smoke" \
+      --only 0
+  ~/venv/bin/python - <<'EOF'
+  import soundfile as sf, pathlib
+  p = pathlib.Path.home() / "sky_workdir/outputs/smoke/000.wav"
+  assert p.exists(), "smoke render produced no file"
+  print(f"smoke: {sf.info(str(p)).duration:.2f}s {sf.info(str(p)).samplerate} Hz")
+  assert sf.info(str(p)).duration > 1.0
+  EOF
+  rm -rf "$HOME/sky_workdir/outputs/smoke"
+
+  OUT="$HOME/sky_workdir/outputs"
+  for h in $(echo "$HOSTS" | tr ',' ' '); do
+    lc=$(echo "$h" | tr 'A-Z' 'a-z')
+    ck=$(printf "results/%s/checkpoints/step_%09d.ckpt" "$h" "$STEP")
+    [ -f "$ck" ] || { echo "missing $ck"; continue; }
+    echo "== merge+render $h step $STEP $(date -u +%H:%M:%S)"
+    rm -rf "checkpoints/s2-$h-$STEP"
+    ~/venv/bin/python tools/llama/merge_lora.py --lora-config r_8_alpha_16 \
+        --base-weight checkpoints/s2-pro --lora-weight "$ck" \
+        --output "checkpoints/s2-$h-$STEP"
+    cp checkpoints/s2-pro/codec.pth "checkpoints/s2-$h-$STEP/"
+    ~/venv/bin/python "$HOME/sky_workdir/render_s2.py" \
+        --checkpoint "checkpoints/s2-$h-$STEP" --episode data/episode.json \
+        --refs "data/refs/$lc" --host "$h" --out "$OUT/$h-$STEP$TAG" \
+        --takes "$TAKES" --temperature "$TEMP"
+    rm -rf "checkpoints/s2-$h-$STEP"
+    hf upload "$HF_REPO" "$OUT/$h-$STEP$TAG" "renders/$h-$STEP$TAG" \
+        --repo-type dataset --private >/dev/null 2>&1 \
+        || echo "upload failed: renders/$h-$STEP$TAG"
+  done
+
+  du -sh "$OUT"; find "$OUT" -name '*.wav' | wc -l
+  date -u

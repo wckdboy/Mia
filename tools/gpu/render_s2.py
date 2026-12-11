@@ -51,8 +51,14 @@ def main() -> int:
     wavs = sorted(refs.glob("*.wav"))
     if not wavs:
         raise SystemExit(f"no reference wav in {refs}")
-    ref_wav = wavs[0]
-    ref_txt = ref_wav.with_suffix(".txt").read_text().strip()
+    # A reference is not only a timbre prompt: S2 copies its prosodic shape,
+    # including where the line enters and how far it falls. One reference for
+    # every turn therefore stamps the same contour on all of them, which reads
+    # as a sawtooth at the joins. Rotate through the host's references instead,
+    # so consecutive turns start from different registers.
+    ref_txts = [w.with_suffix(".txt").read_text().strip() for w in wavs]
+    print(f"{args.host}: {len(wavs)} references: "
+          f"{', '.join(w.name for w in wavs)}", flush=True)
 
     turns = json.loads(pathlib.Path(args.episode).read_text())["turns"]
     want = [int(i) for i in args.only.split(",") if i.strip()] or None
@@ -73,10 +79,11 @@ def main() -> int:
     print(f"{args.host}: model + codec in {time.time() - t0:.1f}s, "
           f"codec {codec.sample_rate} Hz", flush=True)
 
-    prompt = encode_audio(ref_wav, codec, device).cpu()
+    prompts = [encode_audio(w, codec, device).cpu() for w in wavs]
 
     for i, turn in jobs:
         text = re.sub(r"\[[^\]]*\]", " ", turn["text"]).strip()
+        ri = i % len(wavs)
         # Sampling decides both timbre and pace, so more than one take per turn
         # gives the picker room to choose (tools/pick.py scores takes against
         # the host anchor and the turn's target words-per-second).
@@ -91,7 +98,7 @@ def main() -> int:
                 text=text, num_samples=1, max_new_tokens=0,
                 top_p=args.top_p, top_k=args.top_k, temperature=args.temperature,
                 compile=False, iterative_prompt=True, chunk_length=300,
-                prompt_text=[ref_txt], prompt_tokens=[prompt],
+                prompt_text=[ref_txts[ri]], prompt_tokens=[prompts[ri]],
             )
             codes = []
             pieces = []

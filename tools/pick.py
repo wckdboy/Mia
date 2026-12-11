@@ -41,6 +41,37 @@ import measure as M
 import perline
 
 
+def _pitch(y: np.ndarray, sr: int, t0: float, t1: float) -> float:
+    """Median f0 over a slice, by autocorrelation. 0.0 when unvoiced."""
+    a, b = int(t0 * sr), int(t1 * sr)
+    seg = y[a:b]
+    w = int(0.04 * sr)
+    if len(seg) < w:
+        return 0.0
+    lo, hi = int(sr / 400), int(sr / 60)
+    vals = []
+    for i in range(0, len(seg) - w, int(0.01 * sr)):
+        x = seg[i:i + w]
+        if np.sqrt((x ** 2).mean()) < 1e-3:
+            continue
+        x = x - x.mean()
+        ac = np.correlate(x, x, "full")[w - 1:]
+        if ac[0] <= 0:
+            continue
+        ac = ac / ac[0]
+        band = ac[lo:hi]
+        if not len(band):
+            continue
+        j = int(np.argmax(band))
+        if band[j] >= 0.3:
+            vals.append(sr / (lo + j))
+    return float(np.median(vals)) if vals else 0.0
+
+
+def _st(a: float, b: float) -> float:
+    return 12.0 * math.log2(a / b) if a > 0 and b > 0 else 0.0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", required=True)
@@ -61,6 +92,7 @@ def main() -> int:
     A = M.anchors(pathlib.Path(args.corpus), ROOT / "data/refs/refs.json")
 
     rows = []
+    last_end: dict[str, float] = {}
     for i, t in enumerate(turns):
         h = t["speaker"]
         d = root / over.get(h, f"{h}-{args.pick}")
@@ -79,8 +111,12 @@ def main() -> int:
                 y = y.mean(1)
             dur = len(y) / sr
             wps = words / dur if dur > 0 else 0.0
+            st = _pitch(y, sr, 0.0, min(0.25, dur))
+            en = _pitch(y, sr, max(0.0, dur - 0.25), dur)
             cands.append({"path": p, "id": float(M._emb(p) @ A[h]),
-                          "wps": wps, "dur": dur})
+                          "wps": wps, "dur": dur,
+                          "start": st, "end": en,
+                          "decl": _st(st, en) if st and en else 0.0})
         if not cands:
             rows.append({"i": i, "host": h, "missing": True})
             continue
@@ -88,22 +124,38 @@ def main() -> int:
         def pace_error(c: dict) -> float:
             return abs(math.log(c["wps"] / target)) if target and c["wps"] > 0 else 0.0
 
+        # Two contour terms, both measured on the takes themselves:
+        #  * declination -- how far the line falls from its first word to its
+        #    last. Real host clips fall 0.1-2.4 st; one reference per turn made
+        #    every rendered line fall 2-4 st, which reads as a terminal at each
+        #    join. Prefer the take that falls least.
+        #  * register -- distance from where this host last ended. A person
+        #    holds their own pitch centre across their turns; a per-turn reset
+        #    made consecutive turns jump a median 4.6 st.
+        prev = last_end.get(h)
+        for c in cands:
+            c["reg"] = _st(c["start"], prev) if prev and c["start"] else 0.0
+            c["pen"] = (0.05 * min(abs(c["decl"]), 8.0)
+                        + 0.03 * min(abs(c["reg"]), 8.0))
+
         inband = [c for c in cands if pace_error(c) <= math.log1p(args.tolerance)]
         pool = inband or cands
         if inband:
-            best = max(pool, key=lambda c: c["id"])
+            best = max(pool, key=lambda c: c["id"] - c["pen"])
         else:
-            best = min(pool, key=pace_error)
+            best = min(pool, key=lambda c: pace_error(c) - 0.5 * c["pen"])
+        last_end[h] = best["end"] or prev
         rows.append({"i": i, "host": h, "best": best["id"],
                      "best_wps": best["wps"], "target": target,
                      "pick_id": best["id"], "pick_wps": best["wps"],
+                     "decl": best["decl"], "reg": best["reg"],
                      "top": max(c["id"] for c in cands),
                      "first": cands[0]["id"], "first_wps": cands[0]["wps"],
                      "n": len(cands), "inband": bool(inband)})
         shutil.copy2(best["path"], cache / f"{i:03d}-drama.wav")
 
     print(f"{'host':8} {'n':>3} {'pick id':>8} {'best id':>8} {'t0 id':>6} "
-          f"{'pick wps':>8} {'t0 wps':>7} {'target':>6}")
+          f"{'pick wps':>8} {'t0 wps':>7} {'target':>6} {'decl st':>8} {'reg st':>7}")
     for h in M.NAMES:
         rs = [r for r in rows if r["host"] == h and "best" in r]
         if not rs:
@@ -113,7 +165,9 @@ def main() -> int:
               f"{np.mean([r['first'] for r in rs]):6.3f} "
               f"{np.mean([r['pick_wps'] for r in rs]):8.2f} "
               f"{np.mean([r['first_wps'] for r in rs]):7.2f} "
-              f"{np.mean([r['target'] for r in rs]):6.2f}")
+              f"{np.mean([r['target'] for r in rs]):6.2f} "
+              f"{np.mean([r['decl'] for r in rs]):8.2f} "
+              f"{np.mean([r['reg'] for r in rs]):7.2f}")
     allr = [r for r in rows if "best" in r]
     if allr:
         print(f"{'ALL':8} {len(allr):3d} {np.mean([r['pick_id'] for r in allr]):8.3f} "
@@ -121,7 +175,9 @@ def main() -> int:
               f"{np.mean([r['first'] for r in allr]):6.3f} "
               f"{np.mean([r['pick_wps'] for r in allr]):8.2f} "
               f"{np.mean([r['first_wps'] for r in allr]):7.2f} "
-              f"{np.mean([r['target'] for r in allr]):6.2f}")
+              f"{np.mean([r['target'] for r in allr]):6.2f} "
+              f"{np.mean([r['decl'] for r in allr]):8.2f} "
+              f"{np.mean([r['reg'] for r in allr]):7.2f}")
         far = [r for r in allr if not r["inband"]]
         print(f"chosen outside pace band: {len(far)}")
     miss = [r for r in rows if r.get("missing")]

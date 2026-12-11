@@ -62,8 +62,11 @@ def main() -> int:
             if y.ndim > 1:
                 y = y.mean(1)
             secs[name].append(len(y) / sr)
-            f = librosa.yin(y[:: max(1, sr // 16000)].astype(np.float32),
-                              fmin=60, fmax=400, sr=16000, frame_length=1024)
+            # Decimating by sr//16000 is not a resample: 44100//16000 is 2, so
+            # the signal was 22050 Hz while yin was told 16000, and every f0
+            # in this column came out 27.5 % low. Resample for real.
+            ys = librosa.resample(y.astype(np.float32), orig_sr=sr, target_sr=16000)
+            f = librosa.yin(ys, fmin=60, fmax=400, sr=16000, frame_length=1024)
             f = f[np.isfinite(f) & (f > 0)]
             if f.size:
                 f0s[name].append(float(np.median(f)))
