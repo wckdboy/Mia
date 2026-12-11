@@ -21,6 +21,11 @@ ROOT=$DL
 $PY tools/pick.py --root "$ROOT" --pick "$TAG" \
     --episode data/hifi/episode.json --cache "$WK"
 
+# Ambience: 45 s of real room tone and 70 real interjections, cut from the
+# source episodes. Free, local, and required for the pauses to sit at the real
+# depth (38 dB under speech). Without it the mix falls back to pink noise.
+$PY tools/atmos.py harvest
+
 # 8 s of room after the last line, not 23: the plan lands at ~277 s, so a
 # 300 s pad would put a quarter-minute of fan noise on the end of the file.
 #

@@ -34,10 +34,10 @@ sys.path.insert(0, str(ROOT / "app"))
 
 SR = 24000
 PAN = {"Marques": -0.16, "Andrew": 0.30, "David": -0.34, "Ellis": 0.36, "Adam": 0.02}
-REVERB_DB = -18.0
+REVERB_DB = -18.0  # wet return; set by --wet for A/B
 EARLY_DB = -16.0
 BLEED = 0.035
-FLOOR_SCALE = 1.5  # room bed under speech; set by --floor for A/B
+FLOOR_SCALE = 1.0  # room bed under speech; set by --floor for A/B
 BREATH_DBFS = -34.0
 BC_GAIN_DB = -17.0
 BC_UNDER_DB = -25.0
@@ -343,6 +343,11 @@ def build(items: list[dict], seconds: float, rng: np.random.Generator, *,
                     and rng.random() < 0.34:
                 gap = -rng.uniform(0.08, 0.20)
                 n_ov += 1
+            elif prev["text"].rstrip().endswith("?") and prev["speaker"] != it["speaker"]:
+                # An answer starts on the tail of the question. The old floor
+                # of 0.42 s after every speaker change made every reply wait
+                # like a turn in a meeting.
+                gap = rng.uniform(0.13, 0.34)
             else:
                 # Real conversation is not evenly spaced: quick banter, then a
                 # beat while someone thinks or the topic turns. Measured on the
@@ -383,7 +388,9 @@ def build(items: list[dict], seconds: float, rng: np.random.Generator, *,
 
 
 def mix(placed: list[dict], total: int, rng: np.random.Generator, *,
-        backchannels: float, cast: dict[str, dict]) -> tuple[np.ndarray, int]:
+        backchannels: float, cast: dict[str, dict],
+        floor_scale: float = FLOOR_SCALE, wet_db: float = REVERB_DB,
+        ir_dur: float = 0.30) -> tuple[np.ndarray, int]:
     from scipy.signal import fftconvolve
     from remix import BACKCHANNELS, room_bed
 
@@ -391,7 +398,7 @@ def mix(placed: list[dict], total: int, rng: np.random.Generator, *,
     right = np.zeros(total, np.float32)
     send = np.zeros(total, np.float32)
     bleed = np.zeros(total, np.float32)
-    ir_l, ir_r = room_ir(seed=3), room_ir(seed=5)
+    ir_l, ir_r = room_ir(seed=3, dur=ir_dur), room_ir(seed=5, dur=ir_dur)
     tap = int(0.009 * SR)
     tap2 = int(0.023 * SR)
     f = int(0.006 * SR)
@@ -422,6 +429,22 @@ def mix(placed: list[dict], total: int, rng: np.random.Generator, *,
         if len(chunk) > 2 * f:
             chunk[:f] *= np.linspace(0, 1, f, dtype=np.float32)
             chunk[-f:] *= np.linspace(1, 0, f, dtype=np.float32)
+        # A talk-over is not two voices at equal level. When the next turn
+        # starts inside this one, this speaker gives way -- 5.5 dB down with a
+        # 30 ms ramp -- until they finish. Mixing them flat sounded like two
+        # recordings played at once, which is most of the uncanny overlap.
+        span = len(chunk) / SR
+        duck = db_to_gain(-5.5)
+        for q in placed:
+            if q["kind"] != "turn" or q is p or q["speaker"] == p["speaker"]:
+                continue
+            dt = q["start"] - p["start"]
+            if 0.02 < dt < span - 0.05:
+                i0 = int(dt * SR)
+                r = min(int(0.03 * SR), i0)
+                if r > 0:
+                    chunk[i0 - r:i0] *= np.linspace(1.0, duck, r, dtype=np.float32)
+                chunk[i0:] *= duck
         put(chunk, at, gl, gr)
         # two early reflections, offset per speaker: the mic hears the desk
         d1 = tap + int((pos + 1.0) * 0.002 * SR)
@@ -438,41 +461,26 @@ def mix(placed: list[dict], total: int, rng: np.random.Generator, *,
     mono = 0.5 * (left + right)
     n_bc = 0
     if backchannels > 0:
-        from engines import Engines
+        import zlib
 
-        voices = {h["name"]: h["voice"] for h in
-                  json.loads((ROOT / "data/casts.json").read_text())["waveform-clones"]["hosts"]}
-        eng = Engines()
-
-        bc_dir = ROOT / "data/bc"
-        bc_dir.mkdir(parents=True, exist_ok=True)
+        # Real interjections, cut from the host's own recordings by
+        # tools/atmos.py. These used to be synthesized by the app's TTS in a
+        # different voice and EQ'd toward the host, which is the "somebody else
+        # is in the room" part of an uncanny conversation.
+        bc_root = ROOT / "data/atmos/bc"
+        picks: dict[str, list[Path]] = {}
+        for h in cast:
+            picks[h] = sorted(bc_root.glob(f"{h.lower()}-*.wav"))
 
         def line_for(who: str, line: str, gain_db: float) -> np.ndarray:
-            # The engine samples at temperature 0.7, so the same line comes back
-            # different every process. Two runs of this script with the same
-            # takes and the same seed were 2.4 dB apart in every band, which made
-            # every A/B measurement here noise. Cache the first take on disk and
-            # a rerun is identical to the byte.
-            slug = "".join(c if c.isalnum() else "_" for c in line)[:24].strip("_")
-            cache_path = bc_dir / f"{who.lower()}-{slug}-{int(gain_db)}.wav"
-            if cache_path.exists():
-                y = load_mono(cache_path)
-            else:
-                raw = eng.synthesize(line, voices[who], engine="turbo", exaggeration=0.35)
-                tmp = Path(tempfile.mkdtemp()) / "bc.wav"
-                tmp.write_bytes(raw)
-                y = load_mono(tmp)
-                try:
-                    import timbre as T
-                    y = T.match(y, who, 1.0)
-                except FileNotFoundError:
-                    pass
-                y = y * db_to_gain(gain_db)
-                sf.write(str(cache_path), y, SR, subtype="PCM_24")
-            n = int(0.012 * SR)
-            y[:n] *= np.linspace(0, 1, n, dtype=np.float32)
-            y[-n:] *= np.linspace(1, 0, n, dtype=np.float32)
-            return y
+            files = picks.get(who) or []
+            if not files:
+                return np.zeros(int(0.2 * SR), np.float32)
+            # crc32, not hash(): Python salts string hashes per process, and the
+            # episode is supposed to be reproducible.
+            k = zlib.crc32(f"{who}|{line}".encode()) % len(files)
+            y = load_mono(files[k])
+            return (y * db_to_gain(gain_db)).astype(np.float32)
 
         hop = int(0.02 * SR)
         frames = np.sqrt((mono[:mono.size // hop * hop].reshape(-1, hop) ** 2).mean(1))
@@ -549,14 +557,15 @@ def mix(placed: list[dict], total: int, rng: np.random.Generator, *,
 
     wet_l = fftconvolve(send, ir_l, mode="full")[:total].astype(np.float32)
     wet_r = fftconvolve(send, ir_r, mode="full")[:total].astype(np.float32)
-    g = db_to_gain(REVERB_DB)
+    g = db_to_gain(wet_db)
     rng4 = np.random.default_rng(41)
-    floor_l, floor_r = room_bed(total, rng4), room_bed(total, rng4)
+    floor_l = room_bed(total, rng4, SR)
+    floor_r = room_bed(total, rng4, SR)
     # The bed is what a gap sounds like when nobody is talking. At 0.8 the
     # episode floor sat ~4 dB below a real Waveform episode's, so every pause
     # was a hole rather than room tone -- the "choppy" half of choppy-and-flat.
-    left += wet_l * g + floor_l * FLOOR_SCALE + bleed * 0.25
-    right += wet_r * g + floor_r * FLOOR_SCALE + bleed * 0.25
+    left += wet_l * g + floor_l * floor_scale + bleed * 0.25
+    right += wet_r * g + floor_r * floor_scale + bleed * 0.25
     return np.stack([left, right], axis=1), n_bc
 
 
@@ -640,14 +649,15 @@ def cmd_mix(args) -> int:
     (cache / "plan.json").write_text(json.dumps(
         {"source": args.episode, "seconds": total / SR, "segments": segs}, indent=1))
 
-    bus, _ = mix(placed, total, rng, backchannels=args.backchannels, cast=cast)
+    bus, _ = mix(placed, total, rng, backchannels=args.backchannels, cast=cast,
+                 floor_scale=args.floor, wet_db=args.wet, ir_dur=args.ir)
 
     from remix import master, room_bed
 
     if args.pad_to and args.pad_to > total / SR:
         extra = int((args.pad_to - total / SR) * SR)
         rng9 = np.random.default_rng(97)
-        pad = room_bed(extra, rng9) * 0.8
+        pad = room_bed(extra, rng9, SR) * 0.8
         fade_n = min(extra, int(0.4 * SR))
         if fade_n:
             pad[-fade_n:] *= np.linspace(1, 0, fade_n, dtype=np.float32)
@@ -680,6 +690,13 @@ def main() -> int:
             p.add_argument("--out", required=True)
             p.add_argument("--backchannels", type=float, default=0.3)
             p.add_argument("--breaths", type=float, default=0.3)
+            p.add_argument("--wet", type=float, default=REVERB_DB,
+                           help="reverb return level in dB; -18 is the old room")
+            p.add_argument("--ir", type=float, default=0.30,
+                           help="reverb tail length in seconds")
+            p.add_argument("--floor", type=float, default=FLOOR_SCALE,
+                           help="scale on the room bed; 1 = the level cut from "
+                                "real episode pauses")
             p.add_argument("--tempo", type=float, default=0.9,
                            help="0 = leave Drama's pace, 1 = fit the host's real words/s")
             p.add_argument("--gap-scale", type=float, default=1.0,

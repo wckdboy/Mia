@@ -110,6 +110,14 @@ above 6.5 kHz, +2 dB below 250 Hz and −4 dB below 100 Hz on Ellis, which cuts
 the mean band error from 3.1 to 2.4 dB. `tools/gpu/round6.sh` carries the exact
 flags and `tools/eqfix.py` is the measurement that produced them.
 
+The room in the mix is the hosts' own: `tools/atmos.py` cuts 45 s of real
+pause from the source episodes and a set of real "yeah"/"right" interjections
+from each host, and `perline.py` uses those instead of a filtered-noise bed and
+app-synthesized back-channels. That puts the pauses 38 dB under the talking,
+which is where the real episodes sit (37.6-39.5 dB); the previous bed sat 21 dB
+down, and its samples were also played back at the wrong rate. `tools/floorcheck.py`
+measures both against `data/waveform/*.flac`.
+
 The `-unwarp` file exists because two of the five hosts end each line 2–3
 semitones lower than their real clips do, and the fix — editing f0 with the
 WORLD vocoder, formants untouched — brings every host's line fall onto the

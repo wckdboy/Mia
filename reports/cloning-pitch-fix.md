@@ -648,3 +648,83 @@ Residual, for whoever picks this up: Adam is still 9 dB shy at 120–180 Hz and 
 dB hot at 4–5.6 kHz. Correcting either alone makes the other worse, and the same
 nine-turn noise floor applies. This axis is close to its limit; the next real
 gain is a cleaner render, not more EQ.
+
+## Round eight: the room was never theirs
+
+The note on the round-six mix was "slight background noise", and the same note
+said the hosts still sound uncanny *in the way they talk and respond to each
+other*. Two separate defects, both measurable, both local.
+
+**The noise was the bed, 17 dB too loud and played at the wrong rate.** The mix
+laid pink noise under the episode at −47 dBFS and scaled it 1.5×. Measured the
+way the real episodes have to be measured — long pauses, 20 ms frames at least
+30 dB under the talking — the result sat **21 dB under speech**. Across all 40
+source episodes the real figure is **38.6 dB** (range 34.2–40.5). A pause you
+can hear as a room is a pause 21 dB down; a real studio is 38 dB down. And on
+the old mix no 0.2 s window at all reached 30 dB below the talking, which is the
+signature: the bed never got out of the way.
+
+Chasing the shape found a second bug. `room_bed` reads a 24 kHz tone, but the
+bus is assembled at 44.1 kHz and the samples were written unchanged, so the bed
+played **1.84× fast and an octave high**. That is what made it hiss rather than
+rumble. It also affected the 4 s tail pad.
+
+The fix is to stop synthesizing ambience. `tools/atmos.py` cuts 45 s of real
+pause from one source episode (middle of each pause, 50 ms crossfades, so no
+breath or reverb tail and no room-to-room jumps) and normalizes it to where a
+real pause sits, 38 dB under the talking. `perline.py` now counts in the real
+sample rate. Pauses measure −38.3 dB and the band shape lines up with the
+median of 40 episodes:
+
+| pause band, rel. 80–160 Hz | ours | real (median of 40) |
+|---|---|---|
+| 40–80 | −4.0 | −3.0 |
+| 160–320 | −6.4 | −6.1 |
+| 320–640 | −18.9 | −16.0 |
+| 640–1280 | −25.4 | −21.5 |
+| 1280–2560 | −22.1 | −18.5 |
+
+Still 2–3 dB dark around 600–1300 Hz, which at −58 dBFS is inaudible. `tools/floorcheck.py`
+reproduces the table; the old build prints "no pause is 30 dB under the
+talking".
+
+**The back-channels were a different voice.** The 21 in-gap and 15
+under-speech "yeah"/"right" were synthesized by the app's TTS and then EQ'd
+toward the host with `timbre.match`. Spectrum is not identity. Embedded and
+compared to each host's 20-clip anchor, the synthesized interjections score
+**+0.106 pooled cosine and rank 2nd–5th out of five hosts** — no host's own
+anchor wins. In other words: a stranger saying "yeah" in the room, 36 times.
+
+`atmos.py` also harvests 70 real interjections, 14 per host, from the corpus
+`sentences` timings ("Yeah." 0.14–1.1 s), level-matched to −22 dBFS. Same
+measurement, concatenated per host: **+0.28 to +0.68 cosine, and the host's
+own anchor is the best match for four of five**. Adam is the exception at rank
+3, since he has the fewest usable interjections in the corpus; the other four
+are unambiguous.
+
+**The response timing.** Three changes in `perline.py`:
+
+* a question now gets an answer at 0.13–0.34 s instead of the 0.42 s floor that
+  applied after every speaker change, which made every reply wait its turn;
+* a turn that starts inside another is ducked −5.5 dB over 30 ms until the
+  first speaker finishes, instead of being mixed flat. Two voices at equal level
+  is two recordings played at once;
+* the per-turn EQ and the spectral trim are unchanged, so this round touches
+  only ambience and timing.
+
+Overlaps stay at 6 per episode; the plan now runs p10/50/90 = −0.11/0.74/1.61 s
+of gap, with 87 % talk.
+
+**Result.** Mean absolute band error is 2.23 dB per host (pooled 1.44), against
+2.40 shipped: Marques 2.20, Andrew 2.49, David 2.47, Ellis 1.84, Adam 2.16. The
+change is small and inside the nine-turn sampling noise, which is the point —
+the ambience fix does not disturb the timbre trim.
+
+The four samples are rebuilt from one build: `podcast-5min-mia.m4a` (283 s,
+−16.1 LUFS, −0.9 dBTP, floor −56.7 dBFS vs −43.0 before), the unwarp alternate,
+the 72 s excerpt and the voice check.
+
+What this does not fix: dwell and line fall are properties of the rendered
+takes, and the round-seven sampler test says the next gain there is a cleaner
+render, not more mixing. The "uncanny" note should be re-judged on this build
+before deciding whether to spend another GPU run.

@@ -37,7 +37,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
 
 SR = 24000
-ROOM_DBFS = -47.0
+ROOM_DBFS = -62.0  # only used if data/atmos has not been harvested
 TURN_TARGET_LUFS = -20.0
 BC_GAIN_DB = -15.0
 CROSSFADE_MS = 20
@@ -109,8 +109,34 @@ def trim_silence(x: np.ndarray, thresh_db: float = -50.0, pad_ms: int = 15) -> n
     return x[a:b]
 
 
-def room_bed(n: int, rng: np.random.Generator) -> np.ndarray:
-    """Pink-ish noise, band-limited, at the requested level."""
+def room_bed(n: int, rng: np.random.Generator, sr: int = SR) -> np.ndarray:
+    """Room tone: the hosts' own, if tools/atmos.py has harvested it.
+
+    The synthetic version below sits ~7 dB hot at 600-1300 Hz against real
+    room tone, which is the band that reads as hiss under speech rather than as
+    a room. `atmos.py harvest` cuts 45 s of real silence from real episodes
+    and this loops it.
+
+    `sr` must be the rate of the bus this lands in. The tone is stored at
+    24 kHz; a mix assembled at 44.1 kHz used to play those samples back
+    unchanged, which sped the bed up by 1.84x and shifted it an octave up --
+    a thin hiss instead of a room.
+    """
+    tone = ROOT / "data/atmos/roomtone.wav"
+    if tone.exists():
+        y, tone_sr = sf.read(str(tone), dtype="float32")
+        if y.ndim > 1:
+            y = y.mean(axis=1)
+        if tone_sr != sr:
+            import librosa
+            y = librosa.resample(y, orig_sr=tone_sr, target_sr=sr,
+                                 res_type="soxr_hq")
+        y = np.asarray(y, np.float32)
+        if n <= len(y):
+            a = int(rng.integers(0, max(1, len(y) - n)))
+            return y[a:a + n].copy()
+        reps = int(np.ceil(n / len(y))) + 1
+        return np.tile(y, reps)[:n].astype(np.float32)
     from scipy.signal import lfilter
 
     white = rng.standard_normal(n).astype(np.float32)
