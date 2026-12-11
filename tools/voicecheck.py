@@ -22,7 +22,8 @@ import soundfile as sf
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NAMES = ("Marques", "Andrew", "David", "Ellis", "Adam")
-SR = 24000
+# the pipeline now renders and mixes at 44.1 kHz; keep the check full-band
+SR = 44100
 
 
 def mono(path: pathlib.Path, seconds: float = 0.0) -> np.ndarray:

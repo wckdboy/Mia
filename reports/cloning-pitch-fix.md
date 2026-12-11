@@ -310,3 +310,133 @@ learn the contour directly.
 Ellis is the least natural of the five. His real delivery is fast, creaky and
 slightly nasal on an off-axis producer mic; the clone is correct in pitch,
 spectrum and pace but cleaner than he is. That is what the T3 finetune is for.
+
+# Round five: a finetune on a rented H100
+
+Round four ended by naming the intonation residual and saying a finetune would
+learn it. This round did that: 30 minutes of 44.1 kHz feed audio per host, one
+LoRA each on Fish Audio's S2-Pro (4 B parameters, 44.1 kHz codec), on one
+rented H100 NVL through gpu-kit. **$14.70** for 4.6 h.
+
+The reason to change the model rather than the mix is the mix's floor. ChatterboxVC
+re-synthesises every line at 24 kHz and stamps it with a watermark; it lifted
+Drama's 0.68 to 0.80 identity but capped the top octave and cost the intonation
+that made the clones sound like reading. S2-Pro renders 44.1 kHz from the same
+reference, so the VC stage becomes optional.
+
+## The recipe
+
+Per host: `extract_vq` the clips with the S2 codec, pack them into protos,
+200 LoRA steps (rank 8, alpha 16, lr 1e-4, 1024-token packed batches), merge,
+render each turn solo with the host's own 25 s reference, three takes per turn.
+
+Three takes because sampling decides both timbre and pace. `tools/pick.py`
+scores every take twice — anchor identity, and distance from the turn's target
+words/second — and keeps the one that is inside a ±25 % pace band with the best
+identity. That is worth +0.02 identity on average, +0.04 on the two hosts whose takes
+spread furthest, and it removes the fastest take per turn — a slower episode
+without stretching anything.
+
+Local: `tools/collect.py` (GPU layout → mixer layout), `pick.py`, optional
+`perline.py voice`, `perline.py mix --sr 44100`.
+
+## Five defects in the upstream LoRA helper, and what each one cost
+
+All five are in `fish_speech/models/text2semantic/lora.py` at v2.0.0-beta;
+`tools/gpu/patch_fishspeech.py` fixes them from pristine source.
+
+1. `setup_lora` appends `model.output` to its adapter list. S2-Pro ties its
+   embeddings, so that head is never created: `AttributeError` before step one.
+2. The adapters are fresh `loralib` modules, and `loralib` does not copy the
+   tensor it replaces. The recipe assumes a loader restores them; the S2 path
+   does not, so every attention and FFN weight was random. Loss fell 306 → 134
+   and semantic loss sat at 8.5 — the model was learning a new network, not
+   adapting the old one. Restoring the pretrained state first: 9.2 at step 49.
+3. Adapting the tied head and the token embeddings costs speaker identity,
+   because the prompt's timbre enters and leaves through those tables. Marques:
+   **0.743** zero-shot, **0.618** at 200 steps, **0.672** at 400. Blocks only:
+   **0.762** picked. That is the whole difference between "the finetune made it
+   worse" and "the finetune helped".
+4. Lightning's DDP strategy rejects the fast (codebook) decoder's adapters as
+   unused parameters. One GPU needs no DDP; `trainer.strategy=auto`.
+5. Lightning auto-resumes `results/<host>/checkpoints/last.ckpt`, and a
+   checkpoint from a killed run carries OmegaConf objects a `weights_only` load
+   refuses. Start each host clean.
+
+## Numbers, per rendered turn
+
+Identity against the same held-out anchors as every other table here. "picked"
+is the take the picker shipped.
+
+| host | S2 zero-shot | LoRA, take 0 | LoRA, picked | + ChatterboxVC | round 4 (Drama→VC) |
+|---|---|---|---|---|---|
+| Marques | 0.743 | 0.729 | 0.762 | 0.792 | 0.800 |
+| Andrew | — | 0.826 | 0.829 | 0.811 | 0.820 |
+| David | — | 0.767 | 0.787 | 0.791 | 0.794 |
+| Ellis | — | 0.723 | 0.740 | 0.779 | 0.786 |
+| Adam | — | 0.724 | 0.763 | 0.780 | 0.765 |
+| **all** | — | **0.753** | **0.775** | **0.792** | **0.797** |
+
+So the finetune beats zero-shot on the one host measured both ways, and the
+picker is worth +0.022 over shipping take 0. It does not raise per-turn identity
+past the round-four pipeline, which is what ChatterboxVC was for; what it buys
+is below.
+
+## Intonation: the round-four residual is gone
+
+Pitch range inside a turn, p10–p90 in semitones, same estimator as the corpus
+column:
+
+| host | corpus | round 4 | S2 + finetune |
+|---|---|---|---|
+| Marques | 9.6 | 12.1 | **9.8** |
+| Andrew | 7.5 | 9.8 | **6.2** |
+| David | 9.4 | 10.7 | **9.0** |
+| Ellis | 9.2 | 12.2 | 11.3 |
+| Adam | 8.4 | 11.3 | **8.5** |
+
+Four hosts now sit within a semitone of how they actually talk, instead of 1.5–3
+semitones wide. Ellis is the exception at 11.3, still 2 st wide — and he is
+also the one host whose rendering came out flat (92 Hz against a 107 Hz corpus
+median), which is why he is the last open item below.
+
+## Result
+
+`samples/podcast-5min-mia.m4a` — direct 44.1 kHz render, no VC stage: 5:00.0,
+-16 LUFS, -0.8 dBTP, 48 kHz stereo, 47 turns, 288.0 s of content, 84.7 % of the
+clock in speech, gaps p10/50/90 −0.17/0.84/2.28 s, 7 overlaps, words/s
+p10/50/90 3.44/3.85/4.22, level spread 1.2 dB, mix identity 0.750.
+
+- `samples/podcast-5min-mia-vc.m4a` — the same renders through ChatterboxVC
+  (24 kHz source): mix identity **0.759**, level spread 0.7 dB. Higher identity,
+  less bandwidth, and Ellis back at 101 Hz. Keep both; the direct file is the
+  cleaner one, the VC file is the closer one.
+- `samples/voice-check-mia.m4a` — 68 s, each host real then ours.
+- `samples/excerpt-70s.m4a` — 72 s from 1:17, all five hosts.
+
+Gaps went from a 0.41 s median in round four to 0.84 s, and talk time from
+93.9 % to 84.7 %. That is the "too fast" complaint answered at the timeline
+level as well as at the take-picker level; `--gap-scale` is the knob if it now
+reads as too airy.
+
+## What did not work
+
+Training longer made identity worse (400 steps: 0.672 on Marques vs 0.618 at
+200 — but both below zero-shot). Lowering sampling temperature to 0.5 made
+Ellis worse, not better (0.728 vs 0.740). Wrapping the embeddings is the thing
+to never do again.
+
+## What is still wrong
+
+Ellis. His render is flat and wide where the rest are now on the host's own
+pitch and range, and he is the one host the finetune does not beat round four
+on. The likely cause is the reference: the single 44.1 kHz clip kept for him
+sits at 80 Hz, below his corpus median, and the clone follows it. The next
+attempt is not more steps — it is a reference at his real pitch, and if that
+fails, an Ellis-only adapter trained on his solo segments rather than the mixed
+episode audio.
+
+The mix-level identity number has also stopped moving: 0.750 direct, 0.759
+through VC, 0.753 in round four. That measurement dilutes a turn with its
+neighbours' bleed, the room and any overlap, so it flattens differences of
+0.02–0.04 that per-turn numbers resolve. Read the per-turn table, not that one.

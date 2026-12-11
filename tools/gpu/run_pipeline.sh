@@ -33,6 +33,12 @@ ZERO="${ZERO:-0}"
 # like the host and lands nearest the turn's target pace; a take costs ~3x its
 # audio length to render, so 3 is cheap next to a wasted render.
 TAKES="${TAKES:-1}"
+# Sampling temperature. Lower stays closer to the prompt's prosody and timbre;
+# it is also the only knob that got Marques/Ellis nearer their VC-path numbers.
+TEMP="${TEMP:-0.7}"
+# Suffix for this run's render dirs, so a re-render at another setting does not
+# collide with the takes already on disk (which are skipped if present).
+TAG="${TAG:-}"
 # 4096-token packed sequences cost ~9.5 s/step on one H100 NVL and 73 GB of
 # activations; 1024 with a wider batch runs several times faster and still sees
 # ~90 epochs of a 30-minute corpus.
@@ -93,8 +99,8 @@ for h in $(echo "$HOSTS" | tr ',' ' '); do
     echo "== render $h (zero-shot) $(date -u +%H:%M:%S)"
     "$HOME/venv/bin/python" "$HOME/sky_workdir/render_s2.py" \
         --checkpoint checkpoints/s2-pro --episode data/episode.json \
-        --refs "data/refs/$lc" --host "$h" --out "$OUT/$h-zero" \
-        --takes "$TAKES"
+        --refs "data/refs/$lc" --host "$h" --out "$OUT/$h-zero$TAG" \
+        --takes "$TAKES" --temperature "$TEMP"
   fi
 
   for s in $(echo "$PICK" | tr ',' ' '); do
@@ -109,8 +115,8 @@ for h in $(echo "$HOSTS" | tr ',' ' '); do
     cp checkpoints/s2-pro/codec.pth "checkpoints/s2-$h-$s/"
     "$HOME/venv/bin/python" "$HOME/sky_workdir/render_s2.py" \
         --checkpoint "checkpoints/s2-$h-$s" --episode data/episode.json \
-        --refs "data/refs/$lc" --host "$h" --out "$OUT/$h-$s" \
-        --takes "$TAKES"
+        --refs "data/refs/$lc" --host "$h" --out "$OUT/$h-$s$TAG" \
+        --takes "$TAKES" --temperature "$TEMP"
     rm -rf "checkpoints/s2-$h-$s"
   done
 

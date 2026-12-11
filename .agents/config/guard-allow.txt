@@ -2,5 +2,7 @@
 # Keep this list small and specific; a broad pattern disables the control.
 # Example:
 # tests/fixtures/fake-credentials.py
-# the five-minute episode is the deliverable; 7.3 MB, committed once
+# the five-minute episode and its VC-path alternate are the deliverable
 samples/podcast-5min-mia.m4a
+samples/podcast-5min-mia-vc.m4a
+samples/voice-check-mia.m4a

@@ -503,7 +503,11 @@ def cmd_mix(args) -> int:
         turns = turns[:args.limit]
     cast = load_cast()
     cache = Path(args.cache)
-    items = [{**t, "index": i, "wav": cache / f"{i:03d}-vc.wav"}
+    # The VC stage is optional now that a 44.1 kHz render can carry the timbre
+    # itself; a cache with only `-drama.wav` is a finished render.
+    items = [{**t, "index": i,
+              "wav": (cache / f"{i:03d}-vc.wav") if (cache / f"{i:03d}-vc.wav").exists()
+                     else (cache / f"{i:03d}-drama.wav")}
              for i, t in enumerate(turns)]
     missing = [str(it["wav"]) for it in items if not it["wav"].exists()]
     if missing:
