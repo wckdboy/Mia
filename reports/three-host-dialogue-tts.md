@@ -142,27 +142,28 @@ model, which takes a single prompt. The 2.5 port is
 the converted fp16 weights are 4.5 GB. It runs here at 0.5–1.4× realtime; the
 whole 42-turn script takes 8 minutes.
 
-| | per-line | VibeVoice 7B | two-stage | + performance |
-|---|---|---|---|---|
-| duration | 296.1 s | 304.9 s | 300.3 s | 301.9 s |
-| identity | 0.789 | 0.768 | **0.785** | 0.762 |
-| band error (4–9 kHz) | 2.13 dB | 1.10 dB | **0.75 dB** | 0.95 dB |
-| LTAS error (7 bands, 0–16 kHz) | 1.96 dB | 0.71 dB | 0.73 dB | **0.66 dB** |
-| median f0 vs corpus (M/A/D) | 110.9 / 121.0 / 98.0 | 118.8 / 119.4 / 113.7 | 117.1 / 117.1 / 97.2 | 119.1 / 116.8 / 97.6 |
-| line fall (corpus 2.7 / 2.2 / 2.6 st) | 5.6 / 0.6 / 4.1 | 3.6 / 4.4 / 4.5 | **4.1 / 2.6 / 2.4** | 4.7 / 3.1 / 4.0 |
-| dwell (corpus 31.2 / 31.0 / 29.5 %) | 29.5 / 27.0 / 24.8 | 23.6 / 24.2 / 28.0 | 33.3 / 35.3 / 34.6 | **30.8 / 30.3 / 29.1** |
-| gap p50 | 0.53 s | 0.45 s | 0.60 s | 0.64 s |
-| noise floor | −54.3 dBFS | −60.3 dBFS | −51.7 dBFS | −52.1 dBFS |
-| WER, content* | 4.3 % | **2.3 %** | 5.0 % | 4.7 % |
+| | per-line | VibeVoice 7B | two-stage |
+|---|---|---|---|
+| duration | 296.1 s | 304.9 s | 310.3 s |
+| identity | 0.789 | 0.768 | **0.784** |
+| band error (4–9 kHz) | 2.13 dB | 1.10 dB | **0.72 dB** |
+| LTAS error (7 bands, 0–16 kHz) | 1.96 dB | 0.71 dB | **0.70 dB** |
+| median f0 vs corpus (M/A/D) | 110.9 / 121.0 / 98.0 | 118.8 / 119.4 / 113.7 | 117.1 / 117.1 / 97.2 |
+| line fall (corpus 2.7 / 2.2 / 2.6 st) | 5.6 / 0.6 / 4.1 | 3.6 / 4.4 / 4.5 | **4.1 / 2.6 / 2.4** |
+| dwell (corpus 31.2 / 31.0 / 29.5 %) | 29.5 / 27.0 / 24.8 | 23.6 / 24.2 / 28.0 | 33.3 / 35.3 / 34.6 |
+| gap p50 | 0.53 s | 0.45 s | 0.75 s |
+| noise floor | −54.3 dBFS | −60.3 dBFS | −55.5 dBFS |
+| WER, content* | 4.3 % | **2.3 %** | 4.9 % |
 
-\* whole-file Parakeet round-trip. Plain word error is 6.4 / 3.6 / 12.2 /
-12.4 %; after canonicalizing contractions and numerals it is 4.3 / 2.3 / 5.0
-/ 4.7 %. IndexTTS expands every contraction ("it's" → "it is") and reads
-digits aloud, so the raw number says more about text normalization than about
-misreads. Neither two-stage build has a real substitution across 42 turns.
+\* whole-file Parakeet round-trip. Plain word error is 6.4 / 3.6 / 12.4 %;
+after canonicalizing contractions and numerals it is 4.3 / 2.3 / 4.9 %.
+IndexTTS expands every contraction ("it's" → "it is") and reads digits aloud,
+so the raw number says more about text normalization than about misreads. There
+is no multi-word substitution across 42 turns. (One ASR run drops a whole line
+at a 20 s chunk boundary; it comes back at 8 s.)
 
-**The split works.** Identity 0.785 is within noise of the best per-line build
-(0.789) and above the one-pass (0.768), while band error drops to 0.75 dB —
+**The split works.** Identity 0.784 is within noise of the best per-line build
+(0.789) and above the one-pass (0.768), while band error drops to 0.72 dB —
 better than either. It is the first build that is not trading one for the other.
 
 **Alpha is a pitch dial.** The emotion prompt carries VibeVoice's register with
@@ -174,74 +175,82 @@ uses per-host values: Marques 0.40, Andrew 0.70, David 0.55.
 **The reference clip matters more than the model.** Andrew's `refa` and `refb`
 are both his, but `refb` scores 0.949 against his corpus anchor versus 0.927,
 and switching his prompt to it moved the build's Andrew identity from 0.728 to
-0.751 and his dwell from 42 % to 35 %. The prompt is the speaker now; picking
+0.753 and his dwell from 42 % to 35 %. The prompt is the speaker now; picking
 it against held-out audio is worth more than another alpha sweep.
 
 **The mixer's shelves were Chatterbox's.** The round-eight mix applies
 −3.5 dB at 6.5 kHz to tame Chatterbox's top. On a 22 kHz vocoder with no
 content above 11 kHz that cuts the last air the model has: band error 1.9 dB,
-−5.9 dB at 10–16 kHz. Dropping the shelves and adding +2.5 dB at 10 kHz takes
-it to 0.73 dB. Pacing is VibeVoice's (tempo 0, so the fitted durations stay)
+−5.9 dB at 10–16 kHz. Dropping the shelves and adding +1.5 dB at 10 kHz takes
+it to 0.72 dB. Pacing is VibeVoice's (tempo 0, so the fitted durations stay)
 with one global 0.90×, exactly like the one-pass alternate.
 
-**What it still gets wrong.** Marques lands 117 Hz against clips that are
-108–110 Hz — 1.1 st high, less than VibeVoice's 1.8 st but not zero, and his
-pitch is the single thing every round has flagged. Dwell is 4–6 points above
-the corpus, i.e. IndexTTS holds pitch flatter inside a line than the hosts do,
-which is the loudest remaining complaint: the lines are right, the *performance*
-inside each line is smaller than the hosts'.
+## What the mixer got wrong
 
-## The performance pass
-
-That is three separate defects, and they needed three separate fixes
-(`tools/perform.py`, plus new flags on the mixer).
+The first cut of this build was heard as "clipping when transitioning between
+voices, and chit-chatter in the background". Both were real, both were in the
+mixer, not the model.
 
 **The joins.** Every clip was normalized to −20 LUFS and faded over 6 ms. On
 the delivered file the largest sample-to-sample step at a turn boundary was
-0.44 of peak, and four clips ended still 8–16 dB above their own floor (the
-emotion prompt's tail). Fades are 20 ms now, the talk-over duck ramps over
-60 ms instead of 30, and the mixer carries a per-turn gain sidecar so turns
-are not all the same loudness. The largest step at a join is 0.16 of peak.
-Worth keeping in perspective: 93 % of the corpus clips have a sample step
-above 0.4 × peak somewhere in them, so a number alone does not prove a click —
-but 0.16 at every boundary is what an edit point should look like.
+0.44 of peak, and four of the forty-two clips ended still 8–16 dB above their
+own floor (the tail of the emotion prompt). Fades are 20 ms now, and the
+talk-over duck ramps over 60 ms instead of 30. The largest step at a join is
+0.15 of peak. For scale: 93 % of the corpus clips contain a sample step above
+0.4 × peak somewhere, so the number alone proves little — but 0.15 at every
+edit point is what a boundary should look like.
 
-**The range.** The take from stage one has the movement; the clone does not
-carry all of it across the prompt. For each turn, `perform.py` measures the
-p10–p90 pitch span of the clone and of the VibeVoice take, then stretches the
-clone's WORLD f0 contour about the line's own median by the missing share
-(capped at the host's corpus span × 1.15), leaving formants and aperiodicity
-alone. A broadband expander then widens the 20 ms level envelope by 1.25×,
-which is a gain curve, not a compressor, so the waveform stays intact. 35 of
-42 turns were stretched. Dwell goes 33.3 / 35.3 / 34.6 % → 30.8 / 30.3 / 29.1
-against 31.2 / 31.0 / 29.5 in the corpus, and the level range widens from 23.1
-to 26.0 dB.
+**The chatter.** `build()` cuts real "yeah"/"right"/"mm-hm" interjections from
+each host's own recordings and drops them into gaps *and under speech* — 24 in
+gaps and 15 under talking in this episode. It was meant to make the room feel
+alive; heard on speakers, it is three people murmuring behind the person
+talking. `--backchannels 0` now renders the cut with none: pauses carry room
+tone and breath, not voices.
 
-**The room.** The mix was dry enough to sound like three files crossfaded. The
-reverb tail goes 0.30 → 0.45 s at −13 dB, the floor to 1.2×, and the per-mic
-self-noise stays at −63 dBFS. That is a small treated room: you can hear the
-space close on a stop, and there is nothing above it — floor −52 dBFS, no hiss
-band, which is the "good insulation" part.
+**The room.** Not a big tail, a coherent one. The reverb is 0.35 s at −17 dB
+with the floor at 1.05×, all voices through the same two early reflections and
+the same tail, so a stop decays into the space instead of ending. Floor is
+−55.5 dBFS with the per-mic self-noise at −63 dBFS: a treated room with the
+door shut, no hiss band above it.
 
-**What it costs.** Identity 0.785 → 0.762. The WORLD vocoder is the whole
-cost, not the pitch move: re-synthesising a clip with *no* pitch change at all
-scores 0.842 → 0.811 on Marques (0.794 at the default 10 ms frames), so the
-vocoder is most of the loss and 5 ms frames are worth 0.017 of it. Turns whose
-span already matched the take (ratio within 4 %) skip the vocoder entirely.
-Band error rises 0.75 → 0.95 dB
-because a wetter room adds 2–9 kHz; LTAS error falls 0.73 → 0.66. Content WER
-is 4.7 % with no multi-word substitution, so nothing got less intelligible.
+**Overlaps are off.** Seven of the forty-two turns used to start inside the
+previous one. The duck made it legal but it still reads as an edit when a
+separate take cuts in; `--no-overlaps` puts a real gap after every speaker
+change (0.47 s at p10) and costs 3 points of talk density.
+
+## Two attempts that did not ship
+
+Both targeted the same complaint — the clone holds a line flatter than the hosts
+do (dwell 33–36 % against 29–31 %) and moves less from low to high.
+
+**Pitch-span transfer** (`tools/perform.py`): per turn, stretch the clone's
+WORLD f0 contour about its own median to the span VibeVoice used, capped at the
+host's corpus span. It works on the measurement — dwell 30.8 / 30.3 / 29.1 %,
+against 31.2 / 31.0 / 29.5 in the corpus, and level range 23 → 26 dB — but it
+sounded *worse*. The vocoder is the cost, not the pitch move: a resynthesis
+with no pitch change at all scores 0.842 → 0.811 on Marques (0.794 at the
+default 10 ms frames), and 35 of 42 turns needed it. Identity 0.785 → 0.762.
+Held as `podcast-3host-twostage-dry.m4a` for the A/B.
+
+**Level-envelope expansion** (same tool, `--dyn`): a 1.3× expander on the 20 ms
+RMS envelope. It raises the loud syllables and drops the quiet ones, which is
+exactly where fricatives live: band error 0.72 → 1.02 dB with the same mix.
+Dropped.
+
+The lesson is the same one round eight taught: anything that re-synthesises or
+re-shapes the waveform costs more than it buys. If the range is going to be
+fixed it has to come from the model — per-turn emotion labels, or a stronger
+emotion prompt — not from a vocoder on top.
 
 ## What ships
 
-- `podcast-3host-twostage.m4a` — 302 s. VibeVoice's flow and timing, each
-  turn re-voiced by IndexTTS-2.5 with the host's own clip, then given the
-  take's pitch span and level curve and mixed into a small room: identity
-  0.762, LTAS error 0.66 dB, dwell within one point of the corpus, content
-  WER 4.7 %.
-- `podcast-3host-twostage-dry.m4a` — 300 s, the same re-voice before the
-  performance pass: identity 0.785, dwell 33–35 %, dry joins. Kept for the
-  A/B against the build above.
+- `podcast-3host-twostage.m4a` — 310 s. VibeVoice's flow and timing, each
+  turn re-voiced by IndexTTS-2.5 with the host's own clip, no back-channels,
+  no overlaps, 20 ms fades and one shared room: identity 0.784, band error
+  0.72 dB, floor −55.5 dBFS, content WER 4.9 %.
+- `podcast-3host-twostage-dry.m4a` — 300 s, the cut before the joins, chatter
+  and room were fixed: same re-voice, with back-channels under the talking and
+  6 ms fades. Kept for the A/B.
 - `podcast-3host-mia.m4a` — 296 s, per-line build. Identity 0.789, register
   within 0.7 st, dwell within 5 points, noise floor −54 dBFS.
 - `podcast-3host-onevoice.m4a` — 305 s, VibeVoice 7B in one pass, with the
@@ -252,12 +261,12 @@ is 4.7 % with no multi-word substitution, so nothing got less intelligible.
 
 ## Where this points
 
-1. **Register is the last measured gap.** The performance pass fixed the span
-   inside a line; the centre is still off. Marques sits 119 Hz against clips
-   that are 108–110 Hz, about 1.4 st high. The honest next step is a per-turn
-   pitch centre correction in WORLD against the host's own median — rounds one
-   to nine showed it costs 0.05 identity per semitone on the anchor, so it needs
-   to be judged by ear, not by that number.
+1. **Register and range are the last measured gap.** Marques sits 117 Hz
+   against clips that are 108–110 Hz, about 1.1 st high, and every host holds
+   pitch 4–6 points flatter inside a line than the corpus. WORLD cannot fix
+   either without being heard as worse, so the next attempt has to come from
+   IndexTTS: per-turn emotion labels (sarcasm on David's corrections,
+   excitement on Andrew's price) or a longer emotion prompt, judged by ear.
 2. **The emotion prompt is already a style control.** `--alpha`, a 2–4 s
    emotion clip, and IndexTTS's eight emotion names are three ways to say the
    same thing. The next script-level gain is per-turn emotion *labels* (sarcasm
