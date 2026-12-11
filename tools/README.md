@@ -16,6 +16,11 @@ feed_dl.py  →  diarize.py  →  infinite_cast.py  →  /api/podcast
 | `identify_hosts.py` | Finds who is who: transcribes the intro, slices each "I'm David" to the sentence, and matches it to a speaker cluster. |
 | `infinite_cast.py` | Registers each speaker's reference clip as a Mia cloned voice and saves a reusable cast. |
 | `infinite.sh` | All of the above in one command. |
+| `localpool.py` | Renders a few takes per turn from two local engines (Chatterbox, Drama 3), so the picker has something to choose between. ~16 min for 47 turns, no GPU. |
+| `pickpro.py` | Chooses one take per turn against the host's own register, range, dwell, line fall and movement; identity is a floor. |
+| `vibecast.py` | Renders a whole multi-host script in one VibeVoice pass, one reference clip per speaker. |
+| `alignplan.py` | Recovers per-turn timings from a one-pass render with Qwen3-ForcedAligner, so the per-line measuring tools apply. |
+| `splitplan.py` | Cuts a one-pass render into per-turn files using that plan. |
 
 ## Quick start
 

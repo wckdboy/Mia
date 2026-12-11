@@ -6,3 +6,5 @@
 samples/podcast-5min-mia.m4a
 samples/podcast-5min-mia-vc.m4a
 samples/voice-check-mia.m4a
+samples/podcast-3host-mia.m4a
+samples/podcast-3host-onevoice.m4a

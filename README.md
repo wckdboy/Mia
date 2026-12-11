@@ -86,7 +86,7 @@ episodes with them forever — all locally.
 | clone each voice + save the cast | `infinite_cast.py` | ~40 s |
 | write and render an episode | `/api/podcast` | ~45 s for 84 s of audio |
 
-The hardest version of this is an entire five-host show. `tools/perline.py`
+The hardest version of this is an entire show. `tools/perline.py`
 renders each line solo in that host's cloned voice, re-voices it against the
 same reference, matches the host's spectrum, fits the line to their real
 words/second, then mixes it into a room with breaths, back-channels and
@@ -94,14 +94,27 @@ overlaps. The output is in `samples/`:
 
 | file | what |
 |---|---|
-| `podcast-5min-mia.m4a` | 4:43, 928 words, five cloned voices, −16 LUFS |
+| `podcast-3host-mia.m4a` | 4:56, 1006 words, Marques/Andrew/David, −16 LUFS |
+| `podcast-3host-onevoice.m4a` | the same script spoken by one dialogue model (VibeVoice 7B) in a single pass |
+| `excerpt-3host.m4a` | 60 s of the first, for a quick A/B |
+| `podcast-5min-mia.m4a` | 4:43, 928 words, the earlier five-host cut |
 | `voice-check-mia.m4a` | 68 s: each host's real audio, then the clone |
-| `excerpt-70s.m4a` | 72 s from the middle, for judging five-way interplay |
+| `excerpt-70s.m4a` | 72 s from the five-host cut |
 
-Measured identity against held-out corpus audio is 0.77–0.80 per host (pooled
-0.780); register, range, dwell and line fall are each within a semitone or a
-point of the hosts' own figures. The method and every number are in
-[reports/cloning-pitch-fix.md](reports/cloning-pitch-fix.md).
+Measured identity against held-out corpus audio is 0.77–0.80 per host; on the
+three-host cut it is 0.785 / 0.798 / 0.783, with register within 0.7 st and
+dwell within 5 points of the hosts' own figures. The method and every number
+are in [reports/cloning-pitch-fix.md](reports/cloning-pitch-fix.md).
+
+The three-host cut also exists as a one-pass render, `tools/vibecast.py`
+driving VibeVoice 7B over the whole script with one reference per speaker. It
+gets the recorded spectrum almost free (1.10 dB mean band error against 2.13 for
+the mixed build) and lands within 2.1 % WER, but it imposes its own idea of a
+podcast host's pitch: Marques 1.8 st high, David 2.3 st high, and 98 % talk
+with no gaps between turns. It is shipped because the two builds fail in
+opposite directions, which is the argument for splitting style from timbre next;
+[reports/three-host-dialogue-tts.md](reports/three-host-dialogue-tts.md) has the
+research and the numbers.
 
 The voices carry a measured spectral trim, not a hand-tuned one: against the
 hosts' own recordings the clone ran 3–8 dB hot at 6–11 kHz and 4–6 dB shy at
