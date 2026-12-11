@@ -142,24 +142,24 @@ model, which takes a single prompt. The 2.5 port is
 the converted fp16 weights are 4.5 GB. It runs here at 0.5–1.4× realtime; the
 whole 42-turn script takes 8 minutes.
 
-| | per-line | VibeVoice 7B | two-stage |
-|---|---|---|---|
-| duration | 296.1 s | 304.9 s | 300.3 s |
-| identity | 0.789 | 0.768 | **0.785** |
-| band error (4–9 kHz) | 2.13 dB | 1.10 dB | **0.75 dB** |
-| LTAS error (7 bands, 0–16 kHz) | 1.96 dB | 0.71 dB | **0.73 dB** |
-| median f0 vs corpus (M/A/D) | 110.9 / 121.0 / 98.0 | 118.8 / 119.4 / 113.7 | 117.1 / 117.1 / 97.2 |
-| line fall (corpus 2.7 / 2.2 / 2.6 st) | 5.6 / 0.6 / 4.1 | 3.6 / 4.4 / 4.5 | **4.1 / 2.6 / 2.4** |
-| dwell (corpus 31.2 / 31.0 / 29.5 %) | 29.5 / 27.0 / 24.8 | 23.6 / 24.2 / 28.0 | 33.3 / 35.3 / 34.6 |
-| gap p50 | 0.53 s | 0.45 s | 0.60 s |
-| noise floor | −54.3 dBFS | −60.3 dBFS | −51.7 dBFS |
-| WER, content* | 4.3 % | **2.3 %** | 5.0 % |
+| | per-line | VibeVoice 7B | two-stage | + performance |
+|---|---|---|---|---|
+| duration | 296.1 s | 304.9 s | 300.3 s | 301.9 s |
+| identity | 0.789 | 0.768 | **0.785** | 0.762 |
+| band error (4–9 kHz) | 2.13 dB | 1.10 dB | **0.75 dB** | 0.95 dB |
+| LTAS error (7 bands, 0–16 kHz) | 1.96 dB | 0.71 dB | 0.73 dB | **0.66 dB** |
+| median f0 vs corpus (M/A/D) | 110.9 / 121.0 / 98.0 | 118.8 / 119.4 / 113.7 | 117.1 / 117.1 / 97.2 | 119.1 / 116.8 / 97.6 |
+| line fall (corpus 2.7 / 2.2 / 2.6 st) | 5.6 / 0.6 / 4.1 | 3.6 / 4.4 / 4.5 | **4.1 / 2.6 / 2.4** | 4.7 / 3.1 / 4.0 |
+| dwell (corpus 31.2 / 31.0 / 29.5 %) | 29.5 / 27.0 / 24.8 | 23.6 / 24.2 / 28.0 | 33.3 / 35.3 / 34.6 | **30.8 / 30.3 / 29.1** |
+| gap p50 | 0.53 s | 0.45 s | 0.60 s | 0.64 s |
+| noise floor | −54.3 dBFS | −60.3 dBFS | −51.7 dBFS | −52.1 dBFS |
+| WER, content* | 4.3 % | **2.3 %** | 5.0 % | 4.7 % |
 
-\* whole-file Parakeet round-trip. Plain word error is 6.4 / 3.6 / 12.2 %;
-after canonicalizing contractions and numerals it is 4.3 / 2.3 / 5.0 %.
-IndexTTS expands every contraction ("it's" → "it is") and reads digits aloud,
-so the raw number says more about text normalization than about misreads. The
-two-stage build has one real substitution across 42 turns.
+\* whole-file Parakeet round-trip. Plain word error is 6.4 / 3.6 / 12.2 /
+12.4 %; after canonicalizing contractions and numerals it is 4.3 / 2.3 / 5.0
+/ 4.7 %. IndexTTS expands every contraction ("it's" → "it is") and reads
+digits aloud, so the raw number says more about text normalization than about
+misreads. Neither two-stage build has a real substitution across 42 turns.
 
 **The split works.** Identity 0.785 is within noise of the best per-line build
 (0.789) and above the one-pass (0.768), while band error drops to 0.75 dB —
@@ -188,28 +188,76 @@ with one global 0.90×, exactly like the one-pass alternate.
 108–110 Hz — 1.1 st high, less than VibeVoice's 1.8 st but not zero, and his
 pitch is the single thing every round has flagged. Dwell is 4–6 points above
 the corpus, i.e. IndexTTS holds pitch flatter inside a line than the hosts do,
-which is where the remaining "slightly flat" impression would come from.
+which is the loudest remaining complaint: the lines are right, the *performance*
+inside each line is smaller than the hosts'.
+
+## The performance pass
+
+That is three separate defects, and they needed three separate fixes
+(`tools/perform.py`, plus new flags on the mixer).
+
+**The joins.** Every clip was normalized to −20 LUFS and faded over 6 ms. On
+the delivered file the largest sample-to-sample step at a turn boundary was
+0.44 of peak, and four clips ended still 8–16 dB above their own floor (the
+emotion prompt's tail). Fades are 20 ms now, the talk-over duck ramps over
+60 ms instead of 30, and the mixer carries a per-turn gain sidecar so turns
+are not all the same loudness. The largest step at a join is 0.16 of peak.
+Worth keeping in perspective: 93 % of the corpus clips have a sample step
+above 0.4 × peak somewhere in them, so a number alone does not prove a click —
+but 0.16 at every boundary is what an edit point should look like.
+
+**The range.** The take from stage one has the movement; the clone does not
+carry all of it across the prompt. For each turn, `perform.py` measures the
+p10–p90 pitch span of the clone and of the VibeVoice take, then stretches the
+clone's WORLD f0 contour about the line's own median by the missing share
+(capped at the host's corpus span × 1.15), leaving formants and aperiodicity
+alone. A broadband expander then widens the 20 ms level envelope by 1.25×,
+which is a gain curve, not a compressor, so the waveform stays intact. 35 of
+42 turns were stretched. Dwell goes 33.3 / 35.3 / 34.6 % → 30.8 / 30.3 / 29.1
+against 31.2 / 31.0 / 29.5 in the corpus, and the level range widens from 23.1
+to 26.0 dB.
+
+**The room.** The mix was dry enough to sound like three files crossfaded. The
+reverb tail goes 0.30 → 0.45 s at −13 dB, the floor to 1.2×, and the per-mic
+self-noise stays at −63 dBFS. That is a small treated room: you can hear the
+space close on a stop, and there is nothing above it — floor −52 dBFS, no hiss
+band, which is the "good insulation" part.
+
+**What it costs.** Identity 0.785 → 0.762. The WORLD vocoder is the whole
+cost, not the pitch move: re-synthesising a clip with *no* pitch change at all
+scores 0.842 → 0.811 on Marques (0.794 at the default 10 ms frames), so the
+vocoder is most of the loss and 5 ms frames are worth 0.017 of it. Turns whose
+span already matched the take (ratio within 4 %) skip the vocoder entirely.
+Band error rises 0.75 → 0.95 dB
+because a wetter room adds 2–9 kHz; LTAS error falls 0.73 → 0.66. Content WER
+is 4.7 % with no multi-word substitution, so nothing got less intelligible.
 
 ## What ships
 
-- `podcast-3host-twostage.m4a` — 300 s. VibeVoice's flow and timing, each
-  turn re-voiced by IndexTTS-2.5 with the host's own clip: identity 0.785,
-  band error 0.75 dB, content WER 5.0 %. The best combined measurement here.
+- `podcast-3host-twostage.m4a` — 302 s. VibeVoice's flow and timing, each
+  turn re-voiced by IndexTTS-2.5 with the host's own clip, then given the
+  take's pitch span and level curve and mixed into a small room: identity
+  0.762, LTAS error 0.66 dB, dwell within one point of the corpus, content
+  WER 4.7 %.
+- `podcast-3host-twostage-dry.m4a` — 300 s, the same re-voice before the
+  performance pass: identity 0.785, dwell 33–35 %, dry joins. Kept for the
+  A/B against the build above.
 - `podcast-3host-mia.m4a` — 296 s, per-line build. Identity 0.789, register
   within 0.7 st, dwell within 5 points, noise floor −54 dBFS.
 - `podcast-3host-onevoice.m4a` — 305 s, VibeVoice 7B in one pass, with the
   director pass (real room tone in the gaps) and a 0.90× retime. Spectrally
   the most natural timing, pitched least like the hosts.
-- `excerpt-3host.m4a` and `excerpt-twostage.m4a` — 60 s each, for an A/B.
+- `excerpt-3host.m4a` and `excerpt-twostage.m4a` — 60 s each, from the
+  per-line and the performance build, for an A/B.
 
 ## Where this points
 
-1. **Register is the last measured gap.** The two-stage build has the flow, the
-   identity and the spectrum; Marques is still a semitone high and every host
-   holds pitch flatter than the corpus. The honest next step is a per-turn pitch
-   centre correction in WORLD against the host's own median, applied to the
-   re-synthesis only — rounds one to nine showed it costs 0.05 identity per
-   semitone on the anchor, so it needs to be judged by ear, not by that number.
+1. **Register is the last measured gap.** The performance pass fixed the span
+   inside a line; the centre is still off. Marques sits 119 Hz against clips
+   that are 108–110 Hz, about 1.4 st high. The honest next step is a per-turn
+   pitch centre correction in WORLD against the host's own median — rounds one
+   to nine showed it costs 0.05 identity per semitone on the anchor, so it needs
+   to be judged by ear, not by that number.
 2. **The emotion prompt is already a style control.** `--alpha`, a 2–4 s
    emotion clip, and IndexTTS's eight emotion names are three ways to say the
    same thing. The next script-level gain is per-turn emotion *labels* (sarcasm

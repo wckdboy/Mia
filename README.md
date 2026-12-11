@@ -94,7 +94,8 @@ overlaps. The output is in `samples/`:
 
 | file | what |
 |---|---|
-| `podcast-3host-twostage.m4a` | 5:00, the same script: VibeVoice's timing, each turn re-voiced in the host's own voice (IndexTTS-2.5) |
+| `podcast-3host-twostage.m4a` | 5:02, the same script: VibeVoice's timing, each turn re-voiced in the host's own voice (IndexTTS-2.5), then given the take's pitch and level range and mixed into a small room |
+| `podcast-3host-twostage-dry.m4a` | the same re-voice before that performance pass, for the A/B |
 | `podcast-3host-mia.m4a` | 4:56, 1006 words, Marques/Andrew/David, −16 LUFS |
 | `podcast-3host-onevoice.m4a` | the same script spoken by one dialogue model (VibeVoice 7B) in a single pass |
 | `excerpt-3host.m4a` | 60 s of the per-line cut, for a quick A/B |
@@ -123,7 +124,15 @@ re-synthesizes each turn with IndexTTS-2.5 using the host's own clip as the
 timbre prompt and the VibeVoice turn as the emotion prompt. That measures 0.785
 identity with a 0.75 dB band error — the per-line build is 0.789/2.13 and the
 one-pass 0.768/1.10 — so it is the first cut that does not trade timbre for
-spectrum. Marques is still a semitone above his own clips.
+spectrum.
+
+A second pass then gives the line back its performance: `tools/perform.py`
+stretches each turn's pitch contour to the span the VibeVoice take actually
+used, widens the level envelope, and skips the vocoder when the span already
+matched. With 20 ms clip fades, a 60 ms talk-over ramp and a 0.45 s room at
+−13 dB, that costs 0.02 identity (0.762) and buys the corpus dwell
+(30.8/30.3/29.1 % against 31.2/31.0/29.5) and 26 dB of level range. Marques is
+still ~1.4 st above his own clips.
 [reports/three-host-dialogue-tts.md](reports/three-host-dialogue-tts.md) has the
 research and every number.
 

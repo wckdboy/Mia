@@ -22,6 +22,7 @@ feed_dl.py  →  diarize.py  →  infinite_cast.py  →  /api/podcast
 | `alignplan.py` | Recovers per-turn timings from a one-pass render with Qwen3-ForcedAligner, so the per-line measuring tools apply. |
 | `splitplan.py` | Cuts a one-pass render into per-turn files using that plan. |
 | `director.py` | Lays real room tone into the gaps of a one-pass render and retimes it, so a continuous take gets the pacing of the show. |
+| `perform.py` | Gives a re-voiced cache back the performance of the take it came from: per-turn pitch span (WORLD, formants untouched), a level expander, and a per-turn gain sidecar. Skips the vocoder when the span already matches. |
 | `twostage.py` | Re-voices each turn of a one-pass render with IndexTTS-2.5: the host's clip as timbre prompt, the VibeVoice turn as emotion prompt, its duration as the target. Writes a normal per-line cache. |
 
 ## Quick start

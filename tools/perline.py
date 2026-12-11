@@ -313,6 +313,9 @@ def build(items: list[dict], seconds: float, rng: np.random.Generator, *,
     for it in items:
         y = it["y"] if it.get("y") is not None else load_mono(it["wav"])
         y = norm_lufs(y, -20.0)
+        gp = Path(str(it["wav"])).with_suffix(".gain")
+        if gp.exists():
+            y = y * db_to_gain(float(gp.read_text().strip()))
         try:
             y = timbre.match(y, it["speaker"], 1.0)
         except FileNotFoundError:
@@ -390,7 +393,8 @@ def build(items: list[dict], seconds: float, rng: np.random.Generator, *,
 def mix(placed: list[dict], total: int, rng: np.random.Generator, *,
         backchannels: float, cast: dict[str, dict],
         floor_scale: float = FLOOR_SCALE, wet_db: float = REVERB_DB,
-        ir_dur: float = 0.30) -> tuple[np.ndarray, int]:
+        ir_dur: float = 0.30, fade: float = 0.006,
+        duck_db: float = -5.5) -> tuple[np.ndarray, int]:
     from scipy.signal import fftconvolve
     from remix import BACKCHANNELS, room_bed
 
@@ -401,7 +405,7 @@ def mix(placed: list[dict], total: int, rng: np.random.Generator, *,
     ir_l, ir_r = room_ir(seed=3, dur=ir_dur), room_ir(seed=5, dur=ir_dur)
     tap = int(0.009 * SR)
     tap2 = int(0.023 * SR)
-    f = int(0.006 * SR)
+    f = int(fade * SR)
 
     def put(chunk: np.ndarray, at: int, gl: float, gr: float,
             *, wet: float = 0.5, bl: float = 1.0) -> None:
@@ -434,14 +438,14 @@ def mix(placed: list[dict], total: int, rng: np.random.Generator, *,
         # 30 ms ramp -- until they finish. Mixing them flat sounded like two
         # recordings played at once, which is most of the uncanny overlap.
         span = len(chunk) / SR
-        duck = db_to_gain(-5.5)
+        duck = db_to_gain(duck_db)
         for q in placed:
             if q["kind"] != "turn" or q is p or q["speaker"] == p["speaker"]:
                 continue
             dt = q["start"] - p["start"]
             if 0.02 < dt < span - 0.05:
                 i0 = int(dt * SR)
-                r = min(int(0.03 * SR), i0)
+                r = min(int(0.06 * SR), i0)
                 if r > 0:
                     chunk[i0 - r:i0] *= np.linspace(1.0, duck, r, dtype=np.float32)
                 chunk[i0:] *= duck
@@ -633,7 +637,7 @@ def cmd_mix(args) -> int:
                                 turn_target(it["speaker"], it["text"], it["index"]))
 
     rng = np.random.default_rng(args.seed)
-    placed, n_ov, n_br = build(items, 0.0, rng, overlaps=True,
+    placed, n_ov, n_br = build(items, 0.0, rng, overlaps=not args.no_overlaps,
                                 breaths=args.breaths, gap_scale=args.gap_scale,
                                 eq=(Path(args.eq) if args.eq else None),
                                 eq_amount=args.eq_amount,
@@ -650,7 +654,8 @@ def cmd_mix(args) -> int:
         {"source": args.episode, "seconds": total / SR, "segments": segs}, indent=1))
 
     bus, _ = mix(placed, total, rng, backchannels=args.backchannels, cast=cast,
-                 floor_scale=args.floor, wet_db=args.wet, ir_dur=args.ir)
+                 floor_scale=args.floor, wet_db=args.wet, ir_dur=args.ir,
+                 fade=args.fade, duck_db=args.duck)
 
     from remix import master, room_bed
 
@@ -694,6 +699,12 @@ def main() -> int:
                            help="reverb return level in dB; -18 is the old room")
             p.add_argument("--ir", type=float, default=0.30,
                            help="reverb tail length in seconds")
+            p.add_argument("--fade", type=float, default=0.006,
+                           help="clip edge fade, seconds; 0.02 is inaudible but safe")
+            p.add_argument("--duck", type=float, default=-5.5,
+                           help="dB a talk-over speaker gives way")
+            p.add_argument("--no-overlaps", action="store_true",
+                           help="place every turn after the previous one ends")
             p.add_argument("--floor", type=float, default=FLOOR_SCALE,
                            help="scale on the room bed; 1 = the level cut from "
                                 "real episode pauses")

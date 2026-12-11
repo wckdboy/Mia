@@ -9,3 +9,4 @@ samples/voice-check-mia.m4a
 samples/podcast-3host-mia.m4a
 samples/podcast-3host-onevoice.m4a
 samples/podcast-3host-twostage.m4a
+samples/podcast-3host-twostage-dry.m4a
