@@ -83,16 +83,16 @@ per-turn cut is recovered and then fed to the same measuring tools.
 | | per-line | VibeVoice 1.5B | VibeVoice 7B |
 |---|---|---|---|
 | render time | 15 min local (+35 s pick) | **2.0× realtime** | 0.56× realtime |
-| duration | 296.1 s | 235.5 s | 248.0 s → 291.8 at 0.85× |
+| duration | 296.1 s | 235.5 s | 248.0 s → **304.9** with the director pass |
 | pace (wps median) | 3.70 | 4.24 | 4.12 → 3.50 |
 | identity | **0.789** | 0.749 | 0.768 |
 | band error | 2.13 dB | 1.05 dB | **1.10 dB** |
 | register error (Marques/Andrew/David) | **0.65 / 0.02 / 0.23 st** | 2.99 / 0.80 / 2.06 | 1.84 / 0.26 / 2.33 |
 | line fall (corpus: 2.8 / 2.8 / 3.3 st) | 5.6 / 0.6 / 4.1 | 11.7 / 4.7 / 8.5 | **3.6 / 4.4 / 4.5** |
 | dwell (corpus: 30.1 / 26.6 / 30.2 %) | **29.5 / 27.0 / 24.8** | 19.3 / 24.6 / 26.6 | 23.6 / 24.2 / 28.0 |
-| gap p50 | 0.53 s | 0.03 s | 0.08 s |
+| gap p50 | 0.53 s | 0.03 s | 0.08 s → **0.45 s** |
 | overlap | 9 | 0 | 0 |
-| noise floor | **−54.3 dBFS** | −42.9 | −46.2 |
+| noise floor | **−54.3 dBFS** | −42.9 | −46.2 → **−60.3** |
 | WER round-trip | 3.8 %* | 11.2 %* | **2.1 %** |
 
 \* the 1.5B figure is inflated by a script revision made after that render
@@ -115,8 +115,14 @@ That is what rounds six to eight were chasing with shelves.
 
 **They do not pause.** Median gap 0.03–0.08 s, 98 % talk, no overlaps. Real
 episodes sit at 0.5–0.7 s median gap and 87 % talk. The result is fluent but
-relentless, which is the "too fast" note in a different costume. The 7B build
-here is retimed 0.85× and still has no room between turns.
+relentless, which is the "too fast" note in a different costume.
+
+That one is fixable without touching the model. `tools/director.py` cuts the
+render at the aligned turn boundaries and lays real room tone from the source
+episodes into the gaps, 0.3–0.85 s, crossfaded. On the 7B render it moves talk
+from 97.9 % to 82.8 %, the floor from −46.2 to −60.3 dBFS, and the whole-file
+WER is unchanged at 4.1 % — the pauses cost nothing. The shipped one-pass
+alternate is that file retimed 0.90× to 3.7 words/s of speech, 304.9 s.
 
 **And they are clean.** 2.1 % WER on the 7B, no mispronounced words. The 1.5B
 is worse than the per-line build on intelligibility too.
@@ -126,9 +132,9 @@ is worse than the per-line build on intelligibility too.
 - `podcast-3host-mia.m4a` — 296 s, per-line build. Identity 0.789, register
   within 0.7 st, dwell within 5 points, noise floor −54 dBFS. The best-sounding
   measurement in this repo so far.
-- `podcast-3host-onevoice.m4a` — 292 s, VibeVoice 7B in one pass, retimed
-  to 3.5 words/s. Spectrally the most convincing audio here, pitched less like
-  the hosts.
+- `podcast-3host-onevoice.m4a` — 305 s, VibeVoice 7B in one pass, with the
+  director pass (real room tone in the gaps) and a 0.90× retime. Spectrally
+  the most convincing audio here, pitched less like the hosts.
 - `excerpt-3host.m4a` — 60 s of the first, for a quick A/B.
 
 ## Where this points

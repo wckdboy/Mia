@@ -111,8 +111,9 @@ driving VibeVoice 7B over the whole script with one reference per speaker. It
 gets the recorded spectrum almost free (1.10 dB mean band error against 2.13 for
 the mixed build) and lands within 2.1 % WER, but it imposes its own idea of a
 podcast host's pitch: Marques 1.8 st high, David 2.3 st high, and 98 % talk
-with no gaps between turns. It is shipped because the two builds fail in
-opposite directions, which is the argument for splitting style from timbre next;
+with no gaps between turns. A director pass (`tools/director.py`) lays real room
+tone into those gaps and retimes it, which brings talk to 83 % and the floor to
+−60 dBFS. It is shipped because the two builds fail in opposite directions, which is the argument for splitting style from timbre next;
 [reports/three-host-dialogue-tts.md](reports/three-host-dialogue-tts.md) has the
 research and the numbers.
 
