@@ -61,7 +61,8 @@ the whole file), 1.4 dB lower HNR than the raw drama render.
 - `samples/podcast-5min-retimbre.m4a` — Drama 3 prosody + host timbre. 5:00.
 - `samples/podcast-5min-drama.m4a` — Drama 3 alone with the new references.
 - `samples/podcast-5min-v3.m4a` — per-turn Chatterbox with the new references.
-- `samples/ab-sampler.m4a` — 40 s of the same passage from each, in that order.
+- `samples/ab-sampler.m4a` — 40 s of the same passage from each, in that order
+  (round two, so it still has the old Adam reference).
 
 All three: −16 LUFS, −0.9 dBTP.
 
@@ -264,29 +265,48 @@ voice. That is the difference between Ellis at 0.62 and 0.74.
 ## Result
 
 Measured with anchors from the relabelled corpus, so the numbers are finally
-like-for-like:
+like-for-like. The last column is the same measurement on the hosts' own
+corpus audio.
 
-| host | identity | f0 | turns |
-|---|---|---|---|
-| Marques | 0.761 | 108 | 16 |
-| Andrew | 0.754 | 120 | 12 |
-| David | 0.784 | 98 | 11 |
-| Ellis | 0.740 | 111 | 11 |
-| Adam | 0.736 | 144 | 5 |
-| **all** | **0.758** | | 55 |
+| host | identity | f0 | corpus f0 | turns |
+|---|---|---|---|---|
+| Marques | 0.760 | 107 | 108 | 16 |
+| Andrew | 0.741 | 120 | 121 | 12 |
+| David | 0.766 | 101 | 102 | 11 |
+| Ellis | 0.747 | 109 | 107 | 11 |
+| Adam | 0.748 | 115 | 115 | 5 |
+| **all** | **0.753** | | | 55 |
 
-- `samples/podcast-5min-mia.m4a` — 5:00.4, -16.0 LUFS, -0.9 dBTP, 48 kHz
-  stereo, 1057 words, 281.6 s of speech (93.7 %), median gap 0.41 s, 10
+Adam took a second pass after the first relabel: the anchor found him, but the
+cleanest 22.8 s consecutive take in the corrected corpus ("Short form vertical
+videos…", 2026-11-06) rendered 0.81 instead of 0.74. Pitch is now inside 2 %
+of every host, level spread 0.9 dB.
+
+- `samples/podcast-5min-mia.m4a` — 4:59.7, -16.0 LUFS, -0.9 dBTP, 48 kHz
+  stereo, 1057 words, 281.6 s of speech (93.9 %), median gap 0.41 s, 10
   overlaps, L/R correlation 0.90.
 - `samples/voice-check-mia.m4a` — 68 s: each host real, then ours, in order
   Marques, Andrew, David, Ellis, Adam.
 - `samples/excerpt-70s.m4a` — 72 s covering all five hosts, Ellis and Adam
   included.
 
-Word error against the script: 0 on every turn except five whose measurement
-window catches the neighbouring line (overlaps), which is a window artifact, not
-a misread.
+Word error against the script: 7 of 55 windows flag over 25 %, and all seven
+are the measurement window, not the read. Re-cut to exactly the turn, every one
+transcribes character-for-character; the flagged windows are turns that overlap
+a neighbour by 0.1–0.2 s or are only four words long, where the neighbour's
+words or one substitution dominate the ratio.
 
-Still open: Ellis is the least natural of the five. His real delivery is fast,
-creaky and slightly nasal on an off-axis producer mic; the clone is correct in
-pitch and spectrum but cleaner than he is. That is what the T3 finetune is for.
+## What is still wrong
+
+Two residuals, both measurable and both smaller than what was just fixed.
+
+The clones read **1.5–3 st wider** in pitch than the hosts do (p10–p90 within a
+turn: Marques 12.1 vs 9.6, Ellis 12.2 vs 9.2, Adam 10.9 vs 8.4, same
+estimator). A wider swing reads as "reading aloud" rather than talking. Nothing
+in the pipeline targets it — Drama's own prosody does this — and fixing it
+properly needs a per-frame pitch contour, not a static shift. A finetune would
+learn the contour directly.
+
+Ellis is the least natural of the five. His real delivery is fast, creaky and
+slightly nasal on an off-axis producer mic; the clone is correct in pitch,
+spectrum and pace but cleaner than he is. That is what the T3 finetune is for.
