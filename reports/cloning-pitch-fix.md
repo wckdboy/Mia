@@ -728,3 +728,115 @@ What this does not fix: dwell and line fall are properties of the rendered
 takes, and the round-seven sampler test says the next gain there is a cleaner
 render, not more mixing. The "uncanny" note should be re-judged on this build
 before deciding whether to spend another GPU run.
+
+## Round nine: the takes were the ceiling
+
+The round-eight note, in full: *"The unwarp is bad. And it's still pretty rough
+and could sound more like them and their ranges/volume/pitch and way they
+speak … emphasize/sarcasm/other emotive/pronunciations and speak patterns."*
+Two of those are answerable with numbers, one is a dead end, and one turned out
+to be fixable on this Mac for free.
+
+**The unwarp is retired.** Editing each line's f0 contour with the WORLD vocoder
+does put every host's line fall on the corpus figure, and it also moves the voice
+away from the host: measured on eight turns, anchor cosine 0.81 → 0.78, and the
+edited take kept only **0.88–0.93** cosine with its own original. That is a
+noticeable change of speaker, which matches the ear. It is out of the sample set
+and out of the pipeline.
+
+**Pronunciations were never the problem.** Transcribing the finished episode with
+Parakeet and diffing against the script gives **0.9 % WER**, and every mismatch
+is a tokenisation difference (`M5` heard as "M five", `disk` as "disc") or a
+filler the ASR wrote down. Nothing is mispronounced. What reads as a speech
+pattern has to come from prosody, not from the phonemes.
+
+**Selection had run out of takes, not out of ideas.** With the round-eight pool
+— three GPU takes per turn, one engine — sweeping the picker's weights over
+register, range, dwell and fall could not push Marques, Andrew or Adam below
+**33 %** dwell (corpus 28–31), could not lift Andrew's range past **5.9 st**
+(corpus 7.1), and could not put Ellis above **100 Hz** (corpus 107). Every take
+in a turn had the same prosodic shape with noise on it; choosing between them
+was choosing noise.
+
+So this round changes what the picker is choosing between, not the mixer. Two
+more engines already on the machine render locally: Chatterbox multilingual
+(2.5 GB, ~2× realtime, wide pitch movement) and Drama 3 (22 GB, ~0.6× realtime,
+slower and steadier). `tools/localpool.py` renders **3 Chatterbox and 2 Drama 3
+takes per turn** — 235 takes in **951 s** — into the same flat layout the mixer
+already reads. The round-eight takes stay in the pool, and David and Adam, the
+thinnest hosts, got 39 extra Chatterbox takes with the other reference at a lower
+temperature. No GPU, no rental, no quota.
+
+**Two engines disagree, and that is the point.** Per host, the pool now spans
+register 87–144 Hz, range 6–16 st, dwell 9–44 % and fall −2 to +16 st. It
+contains the real hosts, where one engine's three takes contained a corner of
+them.
+
+**The picker now scores in the report's units.** `tools/pickpro.py` selects a
+take on identity (with a floor), sampled register offset, range, dwell, fall and
+frame-to-frame movement, all measured per host from the corpus. An earlier
+version used pyworld's median-based contour and disagreed with `flowcheck.py` by
+up to 4 st on line fall: it thought David's lines were flat while the final mix
+measured them at 9 st. Both sides now use `flowcheck`'s estimator, so the number
+the picker optimises is the number this report prints.
+
+**Result, measured on the finished 283 s mix** (`flowcheck --band 4-9`; real
+column is 12 corpus clips per host, same estimator):
+
+| | med Hz | range st | \|fall\| st | dwell % | move st |
+|---|---|---|---|---|---|
+| Marques r8 | 103.5 | 6.5 | 3.8 | 37.4 | 0.157 |
+| Marques r9 | **109.2** | **7.8** | **2.6** | **30.0** | 0.186 |
+| Marques real | 106.8 | 8.0 | 2.8 | 30.1 | 0.209 |
+| Andrew r8 | 114.0 | 5.7 | 0.4 | 44.2 | 0.160 |
+| Andrew r9 | **121.9** | **6.4** | **3.8** | **30.1** | 0.235 |
+| Andrew real | 121.2 | 6.9 | 2.8 | 26.6 | 0.206 |
+| David r8 | 88.2 | 7.2 | 5.6 | 35.2 | 0.163 |
+| David r9 | **95.1** | **7.4** | **3.8** | **29.7** | 0.191 |
+| David real | 99.3 | 7.5 | 3.3 | 30.2 | 0.163 |
+| Ellis r8 | 102.3 | 8.0 | 5.8 | 22.6 | 0.189 |
+| Ellis r9 | **106.0** | 8.9 | 5.8 | **29.4** | 0.228 |
+| Ellis real | 103.0 | 7.7 | 2.6 | 29.3 | 0.190 |
+| Adam r8 | 111.7 | 5.6 | 3.2 | 40.3 | 0.227 |
+| Adam r9 | **118.5** | **7.4** | 5.1 | **28.7** | 0.230 |
+| Adam real | 112.8 | 7.4 | 3.3 | 28.8 | 0.218 |
+
+Mean absolute error across the five hosts: register **0.70 → 0.51 st**, range
+**1.02 → 0.40 st**, line fall **1.80 → 1.34 st**, dwell **9.6 → 0.9 points**.
+Dwell is now inside a point of the corpus for all five, which is the number that
+decides whether a line talks or recites. Register is within 0.9 st for every
+host; the old build had David 1.7 st flat.
+
+Identity, measured on the same segments against held-out corpus anchors
+(`measure.py`, `--corpus data/dataset/clean_fixed.jsonl`):
+
+| host | round 8 | round 9 |
+|---|---|---|
+| Marques | 0.740 | **0.780** |
+| Andrew | 0.774 | **0.804** |
+| David | 0.768 | 0.769 |
+| Ellis | 0.709 | **0.766** |
+| Adam | 0.731 | **0.778** |
+| pooled | 0.745 | **0.780** |
+
+Four hosts gain 0.04–0.06, David is flat, and the pooled figure is the best this
+pipeline has measured. Timbre is unchanged within noise: mean absolute band
+error 2.23 → 2.27 dB per host (pooled 1.44 → 1.58) — the new engines have a
+different spectral tilt, which `timbre.match` mostly removes, and nine turns per
+host cannot resolve 0.04 dB.
+
+**What this does not fix.** Ellis and Adam still end lines 5.1–5.8 st down where
+the corpus is 2.6–3.3; their pools simply do not contain a flatter take, and the
+one host who has one (David) now measures 3.8. Register **spread** is still too
+narrow: 0.34–1.09 st of line-to-line SD against 1.3–1.8 real, because five or
+six candidates per turn cannot deliver a ±2 st offset. Median join jump between
+different speakers rose from 1.69 to 2.47 st (p90 4.62 → 3.94) as registers
+started varying; that is the same trade the corpus makes, but it needs ears.
+
+And the script itself carries a pattern no renderer fixes: the episode has
+**0.40** adjacent repeated words per turn ("it's, it's", "a, a") against
+**0.02–0.12** per corpus clip — roughly ten times the real rate. That is the most
+likely source of the remaining "uncanny" note, and it belongs to the next writing
+pass, not to this one.
+
+Cost: 951 s of local render for 235 takes, ~2.5 min for 39 more; no GPU run.

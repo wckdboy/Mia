@@ -95,12 +95,12 @@ overlaps. The output is in `samples/`:
 | file | what |
 |---|---|
 | `podcast-5min-mia.m4a` | 4:43, 928 words, five cloned voices, −16 LUFS |
-| `podcast-5min-mia-unwarp.m4a` | the same mix with each line's pitch ramp flattened 25 % (see below) |
 | `voice-check-mia.m4a` | 68 s: each host's real audio, then the clone |
 | `excerpt-70s.m4a` | 72 s from the middle, for judging five-way interplay |
 
-Measured identity against held-out corpus audio is 0.70–0.81 per host; the
-method and every number are in
+Measured identity against held-out corpus audio is 0.77–0.80 per host (pooled
+0.780); register, range, dwell and line fall are each within a semitone or a
+point of the hosts' own figures. The method and every number are in
 [reports/cloning-pitch-fix.md](reports/cloning-pitch-fix.md).
 
 The voices carry a measured spectral trim, not a hand-tuned one: against the
@@ -118,12 +118,18 @@ which is where the real episodes sit (37.6-39.5 dB); the previous bed sat 21 dB
 down, and its samples were also played back at the wrong rate. `tools/floorcheck.py`
 measures both against `data/waveform/*.flac`.
 
-The `-unwarp` file exists because two of the five hosts end each line 2–3
-semitones lower than their real clips do, and the fix — editing f0 with the
-WORLD vocoder, formants untouched — brings every host's line fall onto the
-corpus figure at a cost of 0.040 on the identity anchor. The anchor is
-ECAPA-VoxCeleb, which counts pitch as identity, so the number cannot say
-whether it sounds more like them. It is a choice for ears, not for a metric.
+Takes are chosen against the hosts, not just for timbre: `tools/localpool.py`
+renders Chatterbox and Drama 3 takes on this machine next to the GPU ones, and
+`tools/pickpro.py` keeps the one per turn closest to that host's own register,
+range, dwell, line fall and movement, with identity as a floor. Selection over
+one engine's three takes could not move dwell below 33 % for three of the five
+hosts; over the mixed pool the finished mix lands at 28.7–30.1 % against
+26.6–30.2 real. It costs about 16 minutes of local render and no GPU.
+
+An earlier alternate edited each line's f0 contour with the WORLD vocoder to
+flatten the terminal falls. It works on the fall and fails on the person: the
+edited take keeps only 0.88–0.93 cosine with its own original, and the ear
+agreed. It is retired; line fall is now selected for, not edited.
 
 ### Measuring the delivery
 

@@ -6,6 +6,3 @@
 samples/podcast-5min-mia.m4a
 samples/podcast-5min-mia-vc.m4a
 samples/voice-check-mia.m4a
-# the delivery-corrected alternate of the same 5 minutes (WORLD pitch edit);
-# shipped so the trade can be judged by ear rather than by the identity number
-samples/podcast-5min-mia-unwarp.m4a
