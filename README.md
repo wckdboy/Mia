@@ -94,9 +94,11 @@ overlaps. The output is in `samples/`:
 
 | file | what |
 |---|---|
+| `podcast-3host-twostage.m4a` | 5:00, the same script: VibeVoice's timing, each turn re-voiced in the host's own voice (IndexTTS-2.5) |
 | `podcast-3host-mia.m4a` | 4:56, 1006 words, Marques/Andrew/David, −16 LUFS |
 | `podcast-3host-onevoice.m4a` | the same script spoken by one dialogue model (VibeVoice 7B) in a single pass |
-| `excerpt-3host.m4a` | 60 s of the first, for a quick A/B |
+| `excerpt-3host.m4a` | 60 s of the per-line cut, for a quick A/B |
+| `excerpt-twostage.m4a` | the same 60 s from the two-stage cut |
 | `podcast-5min-mia.m4a` | 4:43, 928 words, the earlier five-host cut |
 | `voice-check-mia.m4a` | 68 s: each host's real audio, then the clone |
 | `excerpt-70s.m4a` | 72 s from the five-host cut |
@@ -113,9 +115,17 @@ the mixed build) and lands within 2.1 % WER, but it imposes its own idea of a
 podcast host's pitch: Marques 1.8 st high, David 2.3 st high, and 98 % talk
 with no gaps between turns. A director pass (`tools/director.py`) lays real room
 tone into those gaps and retimes it, which brings talk to 83 % and the floor to
-−60 dBFS. It is shipped because the two builds fail in opposite directions, which is the argument for splitting style from timbre next;
+−60 dBFS.
+
+The two failures point opposite ways, so the shipped build splits them:
+`tools/twostage.py` takes VibeVoice's turn timing and performance, then
+re-synthesizes each turn with IndexTTS-2.5 using the host's own clip as the
+timbre prompt and the VibeVoice turn as the emotion prompt. That measures 0.785
+identity with a 0.75 dB band error — the per-line build is 0.789/2.13 and the
+one-pass 0.768/1.10 — so it is the first cut that does not trade timbre for
+spectrum. Marques is still a semitone above his own clips.
 [reports/three-host-dialogue-tts.md](reports/three-host-dialogue-tts.md) has the
-research and the numbers.
+research and every number.
 
 The voices carry a measured spectral trim, not a hand-tuned one: against the
 hosts' own recordings the clone ran 3–8 dB hot at 6–11 kHz and 4–6 dB shy at

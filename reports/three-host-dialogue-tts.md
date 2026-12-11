@@ -127,31 +127,94 @@ alternate is that file retimed 0.90× to 3.7 words/s of speech, 304.9 s.
 **And they are clean.** 2.1 % WER on the 7B, no mispronounced words. The 1.5B
 is worse than the per-line build on intelligibility too.
 
+## The two-stage build
+
+The argument above was testable without renting anything, so it was built:
+`tools/twostage.py`. VibeVoice 7B renders the conversation once (unchanged),
+`alignplan.py` recovers the turns, and each turn is then re-synthesized by
+IndexTTS-2.5 with two separate prompts — the host's corpus clip for timbre and
+that turn of the VibeVoice render for emotion — plus `target_duration` set to
+the VibeVoice turn.
+
+IndexTTS-2.5 is not in `mlx_audio`; the installed port is the 1.x conformer
+model, which takes a single prompt. The 2.5 port is
+[vanch007/mlx-indextts2](https://github.com/vanch007/mlx-indextts2) (MIT), and
+the converted fp16 weights are 4.5 GB. It runs here at 0.5–1.4× realtime; the
+whole 42-turn script takes 8 minutes.
+
+| | per-line | VibeVoice 7B | two-stage |
+|---|---|---|---|
+| duration | 296.1 s | 304.9 s | 300.3 s |
+| identity | 0.789 | 0.768 | **0.785** |
+| band error (4–9 kHz) | 2.13 dB | 1.10 dB | **0.75 dB** |
+| LTAS error (7 bands, 0–16 kHz) | 1.96 dB | 0.71 dB | **0.73 dB** |
+| median f0 vs corpus (M/A/D) | 110.9 / 121.0 / 98.0 | 118.8 / 119.4 / 113.7 | 117.1 / 117.1 / 97.2 |
+| line fall (corpus 2.7 / 2.2 / 2.6 st) | 5.6 / 0.6 / 4.1 | 3.6 / 4.4 / 4.5 | **4.1 / 2.6 / 2.4** |
+| dwell (corpus 31.2 / 31.0 / 29.5 %) | 29.5 / 27.0 / 24.8 | 23.6 / 24.2 / 28.0 | 33.3 / 35.3 / 34.6 |
+| gap p50 | 0.53 s | 0.45 s | 0.60 s |
+| noise floor | −54.3 dBFS | −60.3 dBFS | −51.7 dBFS |
+| WER, content* | 4.3 % | **2.3 %** | 5.0 % |
+
+\* whole-file Parakeet round-trip. Plain word error is 6.4 / 3.6 / 12.2 %;
+after canonicalizing contractions and numerals it is 4.3 / 2.3 / 5.0 %.
+IndexTTS expands every contraction ("it's" → "it is") and reads digits aloud,
+so the raw number says more about text normalization than about misreads. The
+two-stage build has one real substitution across 42 turns.
+
+**The split works.** Identity 0.785 is within noise of the best per-line build
+(0.789) and above the one-pass (0.768), while band error drops to 0.75 dB —
+better than either. It is the first build that is not trading one for the other.
+
+**Alpha is a pitch dial.** The emotion prompt carries VibeVoice's register with
+its emphasis. On Andrew, alpha 0.0 / 0.25 / 0.5 / 0.7 lands at 109–115 / 108–114
+/ 112–115 / 118–120 Hz, and his corpus median is 120.6. On Marques the same
+knob goes the wrong way (his VibeVoice turns sit at 118–140 Hz), so the build
+uses per-host values: Marques 0.40, Andrew 0.70, David 0.55.
+
+**The reference clip matters more than the model.** Andrew's `refa` and `refb`
+are both his, but `refb` scores 0.949 against his corpus anchor versus 0.927,
+and switching his prompt to it moved the build's Andrew identity from 0.728 to
+0.751 and his dwell from 42 % to 35 %. The prompt is the speaker now; picking
+it against held-out audio is worth more than another alpha sweep.
+
+**The mixer's shelves were Chatterbox's.** The round-eight mix applies
+−3.5 dB at 6.5 kHz to tame Chatterbox's top. On a 22 kHz vocoder with no
+content above 11 kHz that cuts the last air the model has: band error 1.9 dB,
+−5.9 dB at 10–16 kHz. Dropping the shelves and adding +2.5 dB at 10 kHz takes
+it to 0.73 dB. Pacing is VibeVoice's (tempo 0, so the fitted durations stay)
+with one global 0.90×, exactly like the one-pass alternate.
+
+**What it still gets wrong.** Marques lands 117 Hz against clips that are
+108–110 Hz — 1.1 st high, less than VibeVoice's 1.8 st but not zero, and his
+pitch is the single thing every round has flagged. Dwell is 4–6 points above
+the corpus, i.e. IndexTTS holds pitch flatter inside a line than the hosts do,
+which is where the remaining "slightly flat" impression would come from.
+
 ## What ships
 
+- `podcast-3host-twostage.m4a` — 300 s. VibeVoice's flow and timing, each
+  turn re-voiced by IndexTTS-2.5 with the host's own clip: identity 0.785,
+  band error 0.75 dB, content WER 5.0 %. The best combined measurement here.
 - `podcast-3host-mia.m4a` — 296 s, per-line build. Identity 0.789, register
-  within 0.7 st, dwell within 5 points, noise floor −54 dBFS. The best-sounding
-  measurement in this repo so far.
+  within 0.7 st, dwell within 5 points, noise floor −54 dBFS.
 - `podcast-3host-onevoice.m4a` — 305 s, VibeVoice 7B in one pass, with the
   director pass (real room tone in the gaps) and a 0.90× retime. Spectrally
-  the most convincing audio here, pitched less like the hosts.
-- `excerpt-3host.m4a` — 60 s of the first, for a quick A/B.
+  the most natural timing, pitched least like the hosts.
+- `excerpt-3host.m4a` and `excerpt-twostage.m4a` — 60 s each, for an A/B.
 
 ## Where this points
 
-The two builds fail in opposite directions, and that suggests the next
-architecture rather than another round of tuning:
-
-1. **Style from the dialogue model, timbre from the identity model.** Render
-   the conversation once with VibeVoice to get its timing, emphasis and
-   spectrum; then re-synthesize each turn with IndexTTS-2.5 using the host's
-   clip as the timbre prompt and that turn's VibeVoice audio as the emotion
-   prompt. IndexTTS-2's whole claim is that those two are separable. This keeps
-   the flow and fixes the register.
-2. **A director pass, not a mixer.** Even with one-pass audio, turn boundaries
-   need 0.3–0.6 s of real room tone and the pace needs a global 0.85×. That is
-   the same room-tone machinery from round eight, applied once to a continuous
-   render instead of forty-seven times to clips.
+1. **Register is the last measured gap.** The two-stage build has the flow, the
+   identity and the spectrum; Marques is still a semitone high and every host
+   holds pitch flatter than the corpus. The honest next step is a per-turn pitch
+   centre correction in WORLD against the host's own median, applied to the
+   re-synthesis only — rounds one to nine showed it costs 0.05 identity per
+   semitone on the anchor, so it needs to be judged by ear, not by that number.
+2. **The emotion prompt is already a style control.** `--alpha`, a 2–4 s
+   emotion clip, and IndexTTS's eight emotion names are three ways to say the
+   same thing. The next script-level gain is per-turn emotion *labels* (sarcasm
+   on David's corrections, excitement on Andrew's price), not a stronger global
+   blend.
 3. **Full duplex is the companion, not the podcast.** Moshi/PersonaPlex solve
    back-channels, barge-in and pause handling by learning them, and they are the
    right answer for Mia talking live. They are the wrong tool for a five-minute
