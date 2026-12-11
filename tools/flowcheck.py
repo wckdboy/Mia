@@ -84,7 +84,11 @@ def pitch(y: np.ndarray, sr: int) -> dict | None:
     fall = (12 * np.log2(np.median(head) / np.median(tail))
             if len(head) and len(tail) else 0.0)
     return {"med": float(np.median(v)), "range": float(np.percentile(st, 90) - np.percentile(st, 10)),
-            "move": float(np.median(d)), "fall": float(fall)}
+            "move": float(np.median(d)), "fall": float(fall),
+            # dwell: share of voiced frames held within 1 st of the line's own
+            # median. This is what the ear calls flat -- a voice can have a
+            # wide range and still sit on one note for a clause at a time.
+            "dwell": float((np.abs(st) < 1.0).mean())}
 
 
 def level(y: np.ndarray, sr: int) -> dict:
@@ -119,10 +123,15 @@ def main() -> int:
     ap.add_argument("--episode", default=str(ROOT / "data/hifi/episode.json"))
     ap.add_argument("--corpus", default=str(ROOT / "data/dataset/clean_fixed.jsonl"))
     ap.add_argument("--clips", default=str(ROOT / "data/hifi/clips"))
-    ap.add_argument("--real", type=int, default=12, help="clips per host for the reference")
+    ap.add_argument("--real", type=int, default=25, help="clips per host for the reference")
+    ap.add_argument("--band", default="", metavar="MIN-MAX",
+                    help="restrict both sides to this line length in seconds; "
+                         "dwell rises on short lines, so compare like with like")
     args = ap.parse_args()
 
     turns = json.loads(pathlib.Path(args.episode).read_text())["turns"]
+    lo, _, hi = (args.band.partition("-") if args.band else ("", "", ""))
+    band = (float(lo), float(hi or 1e9)) if args.band else (0.0, 1e9)
 
     print("real corpus (same estimator)")
     real = {}
@@ -132,7 +141,7 @@ def main() -> int:
         ps = []
         for p in fs:
             y, sr = decode(pathlib.Path(p))
-            if len(y) / sr < 2.5:
+            if len(y) / sr < 2.5 or not (band[0] <= len(y) / sr <= band[1]):
                 continue
             m = pitch(trim(y), sr)
             if m:
@@ -143,23 +152,27 @@ def main() -> int:
         print(f"  {h:8} med {np.median([p['med'] for p in ps]):6.1f} Hz  "
               f"range {np.median([p['range'] for p in ps]):5.1f} st  "
               f"move {np.median([p['move'] for p in ps]):5.3f} st  "
-              f"fall {np.median([p['fall'] for p in ps]):5.1f} st  "
+              f"|fall| {np.median([abs(p['fall']) for p in ps]):5.1f} st  "
+              f"dwell {np.median([p['dwell'] for p in ps]) * 100:4.1f}%  "
               f"SD {np.std([12 * np.log2(p['med'] / np.median([q['med'] for q in ps])) for p in ps]):4.2f} st")
 
     if args.renders:
         print("\nrenders")
-        ps, by = [], {}
+        ps, by, byturn = [], {}, {}
         for i, t in enumerate(turns):
             p = pathlib.Path(args.pattern.format(dir=args.renders, i=i))
             if not p.exists():
                 continue
             y, sr = decode(p)
+            if not (band[0] <= len(y) / sr <= band[1]):
+                continue
             m = pitch(trim(y), sr)
             if not m:
                 continue
             wps = len(t["text"].split()) / (len(y) / sr)
             m["wps"] = wps
             by.setdefault(t["speaker"], []).append(m)
+            byturn[i] = m
             ps.append(m)
         for h in NAMES:
             v = by.get(h, [])
@@ -169,12 +182,32 @@ def main() -> int:
             print(f"  {h:8} n {len(v):2d}  med {np.median([p['med'] for p in v]):6.1f} Hz  "
                   f"range {np.median([p['range'] for p in v]):5.1f} st  "
                   f"move {np.median([p['move'] for p in v]):5.3f} st  "
-                  f"fall {np.median([abs(p['fall']) for p in v]):5.1f} st  "
+                  f"|fall| {np.median([abs(p['fall']) for p in v]):5.1f} st  "
+                  f"dwell {np.median([p['dwell'] for p in v]) * 100:4.1f}%  "
                   f"SD {st.std():4.2f} st  "
                   f"wps {np.percentile([p['wps'] for p in v], 10):.2f}-{np.percentile([p['wps'] for p in v], 90):.2f}")
         allw = np.array([p["wps"] for p in ps])
         print(f"  {'ALL':8} n {len(ps):2d}  wps p10/50/90 "
               f"{np.percentile(allw, 10):.2f}/{np.median(allw):.2f}/{np.percentile(allw, 90):.2f}")
+
+        # The join is where a listener hears a reset. Same speaker means the
+        # host should carry their own pitch across the gap; different speakers
+        # are two people, and a jump there is normal.
+        same, diff = [], []
+        for i in range(len(turns) - 1):
+            if i not in byturn or i + 1 not in byturn:
+                continue
+            a, b = byturn[i], byturn[i + 1]
+            if not a["med"] or not b["med"]:
+                continue
+            jump = 12 * np.log2(b["med"] / a["med"])
+            (same if turns[i]["speaker"] == turns[i + 1]["speaker"] else diff).append(jump)
+        if same:
+            print(f"\n  join jump, same speaker: |median| {np.median(np.abs(same)):.2f} st  "
+                  f"p90 {np.percentile(np.abs(same), 90):.2f} st  n={len(same)}")
+        if diff:
+            print(f"  join jump, new speaker:  |median| {np.median(np.abs(diff)):.2f} st  "
+                  f"p90 {np.percentile(np.abs(diff), 90):.2f} st  n={len(diff)}")
 
     if args.plan:
         d = json.loads(pathlib.Path(args.plan).read_text())

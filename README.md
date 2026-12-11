@@ -94,13 +94,42 @@ overlaps. The output is in `samples/`:
 
 | file | what |
 |---|---|
-| `podcast-5min-mia.m4a` | 5:00, 1057 words, five cloned voices, −16 LUFS |
+| `podcast-5min-mia.m4a` | 4:43, 928 words, five cloned voices, −16 LUFS |
+| `podcast-5min-mia-unwarp.m4a` | the same mix with each line's pitch ramp flattened 25 % (see below) |
 | `voice-check-mia.m4a` | 68 s: each host's real audio, then the clone |
 | `excerpt-70s.m4a` | 72 s from the middle, for judging five-way interplay |
 
-Measured identity against held-out corpus audio is 0.74–0.78 per host; the
+Measured identity against held-out corpus audio is 0.70–0.81 per host; the
 method and every number are in
 [reports/cloning-pitch-fix.md](reports/cloning-pitch-fix.md).
+
+The `-unwarp` file exists because two of the five hosts end each line 2–3
+semitones lower than their real clips do, and the fix — editing f0 with the
+WORLD vocoder, formants untouched — brings every host's line fall onto the
+corpus figure at a cost of 0.040 on the identity anchor. The anchor is
+ECAPA-VoxCeleb, which counts pitch as identity, so the number cannot say
+whether it sounds more like them. It is a choice for ears, not for a metric.
+
+### Measuring the delivery
+
+`flowcheck.py` is the tool that decides whether a take reads or recites. It
+reports dwell (share of voiced frames held within a semitone of the line's own
+median), median 10 ms pitch movement, line fall, register SD, pace span and
+level floor, and computes every one of them on real corpus clips with the same
+estimator, so `ours` and `real` are directly comparable:
+
+```bash
+.venv/bin/python tools/flowcheck.py --renders /tmp/gk-pick --band 4-9
+```
+
+`--band` matters: dwell rises on short lines, and our turns skew short, so an
+unmatched comparison overstates the defect by a factor of four.
+
+`unwarp.py` uses [pyworld](https://github.com/JeremyCCHsu/Python-Wrapper-for-World-Vocoder)
+(MIT) to edit an f0 contour against the original spectral envelope. It is the
+only optional dependency in this pipeline — everything else needs nothing
+beyond the venv already described — and it is only required if you run that
+tool.
 
 Casts appear in the studio's **Cast** picker and in `GET /api/casts`;
 rendered episodes are kept under `data/podcasts/` and listed in the studio's

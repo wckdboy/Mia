@@ -440,3 +440,153 @@ The mix-level identity number has also stopped moving: 0.750 direct, 0.759
 through VC, 0.753 in round four. That measurement dilutes a turn with its
 neighbours' bleed, the room and any overlap, so it flattens differences of
 0.02–0.04 that per-turn numbers resolve. Read the per-turn table, not that one.
+
+# Round six: what "flat" actually is
+
+Round five closed saying "four hosts sit within a semitone of how they actually
+talk". The listener did not agree: *flat and choppy*. Both statements are true,
+because the identity metric is a speaker embedding and a speaker embedding
+mostly answers "is this the same person", not "does this person sound alive".
+Round five also reported range -- the 10th-to-90th percentile of f0 -- which is
+how *wide* a voice goes, not how often it moves.
+
+So this round starts by measuring the delivery properly. `tools/flowcheck.py`
+adds four numbers and computes each one on real corpus clips with the same
+estimator, so "ours" and "real" are comparable without a translation step:
+
+- **dwell** -- share of voiced frames held within 1 st of the line's own
+  median. A voice can have a wide range and still sit on one note for a clause
+  at a time; this is what the ear hears as flat.
+- **move** -- median `|Δf0|` between 10 ms frames.
+- **|fall|** -- distance from the first 250 ms to the last 250 ms. A read ends
+  on a terminal; a person handing back the floor often does not.
+- **register SD** -- spread of a host's own line medians around their own centre.
+
+## The numbers
+
+Real figures below are computed on corpus clips restricted to the same 4-9 s
+line length, except median f0, which comes from every clip of that host
+(thousands, so it is not a 25-clip sample).
+
+| host | median f0 ours / real | move ours / real | dwell ours / real | \|fall\| ours / real | register SD ours / real |
+|---|---|---|---|---|---|
+| Marques | 105 / 108 Hz | 0.157 / 0.209 | 37.4 / 30.1 % | 3.8 / 2.8 st | 0.98 / 1.49 st |
+| Andrew | 114 / 121 | 0.160 / 0.206 | **44.2 / 26.6 %** | **0.4** / 2.8 | 1.46 / 1.27 |
+| David | 91 / 102 | 0.163 / 0.163 | 35.2 / 30.2 | **5.6** / 3.3 | 0.87 / 1.48 |
+| Ellis | 105 / 107 | 0.189 / 0.190 | 22.6 / 29.3 % | **5.8** / 2.6 | 1.76 / 1.72 |
+| Adam | 112 / 115 | 0.227 / 0.218 | 40.3 / 28.8 % | 3.2 / 3.3 | (n=4) |
+
+Three things, in order of how much they matter:
+
+1. **Dwell is elevated, by 4 points overall and very unevenly.** Andrew and
+   Adam sit 12-18 points above their real clips; Ellis sits 7 *below*. A first
+   pass compared raw per-turn dwell (ours 37-44 % against real 27-33 %) and
+   overstated the defect, because our turns skew short and a 3 s line has less
+   time to move than a 7 s one. Matched at 4-9 s the gap is 35.0 % against
+   30.8 %.
+2. **Fall is wrong in both directions.** David and Ellis end 5.6 and 5.8 st
+   below their first word against 3.3 and 2.6 -- every line closes with a full
+   stop, so a 47-turn conversation sounds like 47 paragraphs. Andrew is the
+   opposite: 0.4 st, so his lines have no shape at all.
+3. **Register is close.** David is 1.1 st low, Andrew 0.7; Marques, Ellis and
+   Adam are within 0.4. Round five said Ellis was 1.8 st low; that was a
+   12-clip sample. He is now the closest of the five.
+
+## Five fixes that did not work, and what they cost
+
+These are worth recording because each looked obvious.
+
+**Post-hoc pitch shift with `asetrate` + `atempo`.** Correcting every take to
+its host's corpus median drove identity from 0.764 to 0.576 at full correction
+(1.9 st for David). It moves formants with f0, so the voice stops being the
+voice. Rejected.
+
+**Formant-preserving pitch shift.** The WORLD vocoder (pyworld) edits f0
+against the original spectral envelope, so timbre is preserved. Round trip with
+no change: 0.7635, i.e. free. But shifting a line by 1 st still cost 0.054
+identity, and removing half of each line's drift -- which is the fix for
+defect 2 -- cost 0.041 for 0.4 st less fall. The anchor is ECAPA-VoxCeleb,
+which encodes pitch as part of identity, so *any* f0 surgery reads as a
+different person to it. Whether a listener agrees is not something this number
+can answer, so the correction is implemented but off by default.
+
+**Rotating two references per host.** Built on the theory that one reference
+per turn gives every line one pitch centre. Measured, the two references are
+0.26 st apart for Marques, 0.50 for Andrew, 0.72 for David, 0.56 for Ellis --
+they are two halves of one person's material. Rotation cannot widen a register
+that is identical on both sides. It also surfaced a bad clip: Adam's `refb` is
+154 Hz against a 117 Hz `refa`, 9 s long, almost certainly a mis-cut segment.
+The round-six render is still useful -- it gives the picker two independent
+renders of each turn to choose between -- but it is not a register fix.
+
+**A register-continuity term in the picker.** Comparing each take's onset to
+where that host last *ended* pulls onsets down, because a terminal is low. The
+physically right version compares to the previous line's median, but that is a
+shrink toward the mean: mean register SD fell 0.98 → 0.75 st against ~1.5 for
+real speech. A picker can avoid adding a reset; it cannot invent variation the
+sampler did not produce.
+
+**Selection on declination.** Works, within limits. At 3 takes per turn the
+in-band pool is small: weight 0.10 on `|fall|` buys 5.40 → 4.56 st mean fall
+for 0.006 identity. David and Ellis do not move at all -- their in-band takes
+all fall the same amount. This needs more takes, not a better scorer.
+
+## The second render, and why it does not ship
+
+A render-only H100 run re-rendered all 47 turns from the round-five adapters,
+now with two references per host rotated turn by turn (1.5 h cap, 50 min used,
+about $2.60). It came back worse than round five on the two things that matter
+most:
+
+| | round five takes | round-six takes |
+|---|---|---|
+| per-turn identity, all | 0.764 | **0.753** |
+| Ellis | 0.731 | **0.698** |
+| Adam line fall | 3.2 st | **4.7** |
+| Ellis register SD | 1.88 st | 2.51 |
+| delivered talk time | 90.3 % | **94.4 %** |
+
+Ellis lost the most: a 2.51 st register SD means his lines jump around, which
+is what happens when two references that differ by half a semitone are treated
+as two registers and the sampler interprets the difference as licence. Adam's
+fall got worse by the same mechanism. The extra render also packs the episode
+denser -- 94.4 % talk against 90.3 % -- because shorter takes leave less air.
+
+So the round-five takes ship, and the round-six changes are the pace model, the
+picker and the mix, all local and free.
+
+## What the free pass does buy
+
+- `WPS_SIGMA` 0.12 → 0.17 with a 1.9σ clip, and targets that follow the text
+  (questions and short reactions quick, long or comma-heavy lines slow).
+- `fit_tempo` splits at the longest internal pause and fits the tail 8 %
+  slower than the head, so lines decelerate into their end.
+- Mix at `--gap-scale 0.8`, backchannels 0.50, room bed ×1.5. The bed was the
+  floor problem: the shipped episode's quiet frames sat at −48 dBFS against
+  −44 for a real episode, so every gap was a hole.
+
+| | round five | round six, local | real podcast |
+|---|---|---|---|
+| gaps p10/50/90 | −0.17/0.84/2.28 s | −0.13/0.65/1.60 s | — |
+| talk time | 84.7 % | 87.7 % | ~90 % |
+| noise floor (p10) | −48.2 dBFS | −43.2 | −44.3 |
+| 20 ms level spread | 32.5 dB | 27.5 | 21.0 |
+| words/s p10/50/90 | 3.44/3.85/4.22 | 3.35/3.78/4.40 | 3.08–5.11 |
+| per-turn identity | 0.775 | 0.764 | — |
+
+Shipped: `samples/podcast-5min-mia.m4a` (4:43 of speech in a 4:43 file,
+−16 LUFS), `voice-check-mia.m4a`, `excerpt-70s.m4a`, and
+`podcast-5min-mia-unwarp.m4a` — the same mix with 25 % of each line's pitch
+ramp removed. That edit brings every host's line fall onto the corpus figure
+(Marques 3.3 → 2.5, Andrew 1.2 → 2.9, David 4.6 → 2.1, against 2.8/2.8/3.3)
+for 0.040 identity, and it is the only file here whose quality a number cannot
+settle.
+
+## A measurement bug worth recording
+
+`tools/turncheck.py` decimated by `sr // 16000` and then told `librosa.yin`
+the sample rate was 16000. At 44.1 kHz that leaves 22050 Hz, so every f0 in
+that column was **27.5 % low** -- the "Ellis at 92 Hz" figure in round five was
+this bug, not the voice. Resampled properly, the shipped renders read Marques
+106, Andrew 116, David 93, Ellis 98, Adam 110 Hz. That is also why round five
+concluded Ellis was the worst voice on register when he is the best.

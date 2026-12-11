@@ -81,6 +81,9 @@ def main() -> int:
     ap.add_argument("--cache", required=True)
     ap.add_argument("--takes", type=int, default=3)
     ap.add_argument("--tolerance", type=float, default=0.25)
+    ap.add_argument("--decl-weight", type=float, default=0.10,
+                    help="identity cost paid per semitone of line fall, capped at 8; "
+                         "0 disables the contour term")
     ap.add_argument("--corpus", default=str(ROOT / "data/dataset/clean_fixed.jsonl"))
     args = ap.parse_args()
 
@@ -92,7 +95,6 @@ def main() -> int:
     A = M.anchors(pathlib.Path(args.corpus), ROOT / "data/refs/refs.json")
 
     rows = []
-    last_end: dict[str, float] = {}
     for i, t in enumerate(turns):
         h = t["speaker"]
         d = root / over.get(h, f"{h}-{args.pick}")
@@ -124,19 +126,22 @@ def main() -> int:
         def pace_error(c: dict) -> float:
             return abs(math.log(c["wps"] / target)) if target and c["wps"] > 0 else 0.0
 
-        # Two contour terms, both measured on the takes themselves:
-        #  * declination -- how far the line falls from its first word to its
-        #    last. Real host clips fall 0.1-2.4 st; one reference per turn made
-        #    every rendered line fall 2-4 st, which reads as a terminal at each
-        #    join. Prefer the take that falls least.
-        #  * register -- distance from where this host last ended. A person
-        #    holds their own pitch centre across their turns; a per-turn reset
-        #    made consecutive turns jump a median 4.6 st.
-        prev = last_end.get(h)
+        # Declination: how far the line falls from its first word to its last.
+        # Real host clips sit at |fall| 2.0-3.5 st; one reference per turn made
+        # David and Ellis land at 4.6 and 5.2, which reads as a terminal at
+        # every join rather than a person handing the floor back.
+        #
+        # There is deliberately no register-continuity term here. An earlier
+        # version compared each take's onset to where that host last *ended*,
+        # but a line that ends on a terminal fall does not start at the
+        # terminal -- the penalty was pulling every onset low. Comparing to the
+        # previous line's median instead is physically right but measurably
+        # flattens the register (mean SD across hosts 0.98 -> 0.75 st against
+        # 1.5 for real speech), because it is a shrink toward the mean. The
+        # picker's job is to avoid adding a reset, not to remove variation
+        # generation never produced.
         for c in cands:
-            c["reg"] = _st(c["start"], prev) if prev and c["start"] else 0.0
-            c["pen"] = (0.05 * min(abs(c["decl"]), 8.0)
-                        + 0.03 * min(abs(c["reg"]), 8.0))
+            c["pen"] = args.decl_weight * min(abs(c["decl"]), 8.0)
 
         inband = [c for c in cands if pace_error(c) <= math.log1p(args.tolerance)]
         pool = inband or cands
@@ -144,18 +149,17 @@ def main() -> int:
             best = max(pool, key=lambda c: c["id"] - c["pen"])
         else:
             best = min(pool, key=lambda c: pace_error(c) - 0.5 * c["pen"])
-        last_end[h] = best["end"] or prev
         rows.append({"i": i, "host": h, "best": best["id"],
                      "best_wps": best["wps"], "target": target,
                      "pick_id": best["id"], "pick_wps": best["wps"],
-                     "decl": best["decl"], "reg": best["reg"],
+                     "decl": best["decl"],
                      "top": max(c["id"] for c in cands),
                      "first": cands[0]["id"], "first_wps": cands[0]["wps"],
                      "n": len(cands), "inband": bool(inband)})
         shutil.copy2(best["path"], cache / f"{i:03d}-drama.wav")
 
     print(f"{'host':8} {'n':>3} {'pick id':>8} {'best id':>8} {'t0 id':>6} "
-          f"{'pick wps':>8} {'t0 wps':>7} {'target':>6} {'decl st':>8} {'reg st':>7}")
+          f"{'pick wps':>8} {'t0 wps':>7} {'target':>6} {'|decl| st':>9}")
     for h in M.NAMES:
         rs = [r for r in rows if r["host"] == h and "best" in r]
         if not rs:
@@ -166,8 +170,7 @@ def main() -> int:
               f"{np.mean([r['pick_wps'] for r in rs]):8.2f} "
               f"{np.mean([r['first_wps'] for r in rs]):7.2f} "
               f"{np.mean([r['target'] for r in rs]):6.2f} "
-              f"{np.mean([r['decl'] for r in rs]):8.2f} "
-              f"{np.mean([r['reg'] for r in rs]):7.2f}")
+              f"{np.mean([abs(r['decl']) for r in rs]):9.2f}")
     allr = [r for r in rows if "best" in r]
     if allr:
         print(f"{'ALL':8} {len(allr):3d} {np.mean([r['pick_id'] for r in allr]):8.3f} "
@@ -176,8 +179,7 @@ def main() -> int:
               f"{np.mean([r['pick_wps'] for r in allr]):8.2f} "
               f"{np.mean([r['first_wps'] for r in allr]):7.2f} "
               f"{np.mean([r['target'] for r in allr]):6.2f} "
-              f"{np.mean([r['decl'] for r in allr]):8.2f} "
-              f"{np.mean([r['reg'] for r in allr]):7.2f}")
+              f"{np.mean([abs(r['decl']) for r in allr]):9.2f}")
         far = [r for r in allr if not r["inband"]]
         print(f"chosen outside pace band: {len(far)}")
     miss = [r for r in rows if r.get("missing")]

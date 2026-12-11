@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Round six: pick from the multi-reference render, mix, measure, rebuild checks.
+#
+#   tools/gpu/round6.sh /tmp/gk-dl6 /tmp/gk-r6
+#
+# The render dir holds one directory per host, `<Host>-200-r3`, written by
+# tasks/mia-s2-render-retry.yaml. Everything after this runs locally and free.
+set -euo pipefail
+
+DL=${1:?usage: round6.sh <hf-download-dir> <work-dir>}
+WK=${2:?usage: round6.sh <hf-download-dir> <work-dir>}
+cd "$(dirname "$0")/../.."
+
+PY=.venv/bin/python
+TAG=200-r3
+
+rm -rf "$WK"
+# gk pull writes under <dir>/outputs; the HF layout is <dir>/renders.
+ROOT=$DL
+[ -d "$DL/renders" ] || ROOT=$DL/outputs
+$PY tools/pick.py --root "$ROOT" --pick "$TAG" \
+    --episode data/hifi/episode.json --cache "$WK"
+
+# 8 s of room after the last line, not 23: the plan lands at ~277 s, so a
+# 300 s pad would put a quarter-minute of fan noise on the end of the file.
+$PY tools/perline.py mix --episode data/hifi/episode.json --cache "$WK" \
+    --out "$WK/direct.m4a" --sr 44100 --tempo 0.8 --gap-scale 0.8 \
+    --backchannels 0.5 --breaths 0.35 --pad-to 283
+
+$PY tools/flowcheck.py --renders "$WK" --plan "$WK/plan.json" \
+    --audio "$WK/direct.m4a"
+$PY tools/turncheck.py --root "$(dirname "$WK")" \
+    --dirs "$(basename "$WK")" --pattern "{dir}/{i:03d}-drama.wav" \
+    --episode data/hifi/episode.json 2>/dev/null | tail -8
