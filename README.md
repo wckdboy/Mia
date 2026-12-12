@@ -87,7 +87,7 @@ episodes with them forever — all locally.
 | write and render an episode | `/api/podcast` | ~45 s for 84 s of audio |
 
 The hardest version of this is an entire show. Three ways of building one live
-in `samples/`: a single dialogue-model pass (VibeVoice 7B) that carries the
+here: a single dialogue-model pass (VibeVoice 7B) that carries the
 performance, a per-line build where each line is cloned and mixed, and a
 two-stage build that keeps VibeVoice's timing but re-voices each turn in the
 host's own voice. The output is in `samples/`:
@@ -114,7 +114,7 @@ The three-host cut also exists as a one-pass render, `tools/vibecast.py`
 driving VibeVoice 7B over the whole script with one reference per speaker. It
 gets the recorded spectrum almost free (1.10 dB mean band error against 2.13 for
 the mixed build) and lands within 2.1 % WER, but it imposes its own idea of a
-podcast host's pitch: Marques 1.9 st high, David 2.3 st high, and 98 % talk
+podcast host's pitch: Marques 1.9 st high, David 2.1 st high, and 98 % talk
 with no gaps between turns. A director pass (`tools/director.py`) lays real room
 tone into those gaps and retimes it, which brings talk to 83 % and turns the cut
 into a conversation.
