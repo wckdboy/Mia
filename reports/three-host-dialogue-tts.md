@@ -97,7 +97,9 @@ per-turn cut is recovered and then fed to the same measuring tools.
 
 \* the 1.5B figure is inflated by a script revision made after that render
 started; the 3.8 % is almost entirely numerals (`16`, `120`, `153`) and `M5`
-being read as "m five".
+being read as "m five". Register error here is against the corpus medians used
+in round nine; re-running the current flowcheck estimator on the saved 7B
+render gives 1.9 / −0.8 / 2.1 st.
 
 ## What the numbers say
 
@@ -121,8 +123,8 @@ That one is fixable without touching the model. `tools/director.py` cuts the
 render at the aligned turn boundaries and lays real room tone from the source
 episodes into the gaps, 0.3–0.85 s, crossfaded. On the 7B render it moves talk
 from 97.9 % to 82.8 %, the floor from −46.2 to −60.3 dBFS, and the whole-file
-WER is unchanged at 4.1 % — the pauses cost nothing. The shipped one-pass
-alternate is that file retimed 0.90× to 3.7 words/s of speech, 304.9 s.
+WER is unchanged at 4.1 % — the pauses cost nothing. The shipped
+one-pass is that file retimed 0.90× to 3.7 words/s of speech, 304.9 s.
 
 **And they are clean.** 2.1 % WER on the 7B, no mispronounced words. The 1.5B
 is worse than the per-line build on intelligibility too.
@@ -164,7 +166,8 @@ at a 20 s chunk boundary; it comes back at 8 s.)
 
 **The split works.** Identity 0.784 is within noise of the best per-line build
 (0.789) and above the one-pass (0.768), while band error drops to 0.72 dB —
-better than either. It is the first build that is not trading one for the other.
+better than either. It is the first build that is not trading one for the other
+— by measurement. By ear it is not, which "Choosing the base" decides below.
 
 **Alpha is a pitch dial.** The emotion prompt carries VibeVoice's register with
 its emphasis. On Andrew, alpha 0.0 / 0.25 / 0.5 / 0.7 lands at 109–115 / 108–114
@@ -299,12 +302,13 @@ direction ("lower, more relaxed").
 
 ## Where this points
 
-1. **Register and range are the last measured gap.** Marques sits 117 Hz
-   against clips that are 108–110 Hz, about 1.1 st high, and every host holds
-   pitch 4–6 points flatter inside a line than the corpus. WORLD cannot fix
-   either without being heard as worse, so the next attempt has to come from
-   IndexTTS: per-turn emotion labels (sarcasm on David's corrections,
-   excitement on Andrew's price) or a longer emotion prompt, judged by ear.
+1. **Register and range are the last measured gap.** In the shipped one-pass
+   Marques sits 1.9 st high and David 2.1 st high; across every build, every
+   host holds pitch 4–6 points flatter inside a line than the corpus. WORLD
+   cannot fix either without being heard as worse, and a re-voice fixes
+   register at the cost of the performance. So the next attempt is a model that
+   takes a pitch hint (Qwen3-TTS's "lower, more relaxed") or a lower-pitched
+   source clip, not another vocoder.
 2. **The emotion prompt is already a style control.** `--alpha`, a 2–4 s
    emotion clip, and IndexTTS's eight emotion names are three ways to say the
    same thing. The next script-level gain is per-turn emotion *labels* (sarcasm
