@@ -94,13 +94,15 @@ host's own voice. The output is in `samples/`:
 
 | file | what |
 |---|---|
-| `podcast-3host-onevoice.m4a` | 4:56, the shipped sound: VibeVoice 7B speaks the whole script in one pass, `seam.py` lengthens the pauses without splicing, retimed 0.90× |
-| `podcast-3host-onevoice-director.m4a` | 5:05, the same render with the old director pass, for the join A/B |
+| `podcast-3host-onevoice.m4a` | 4:45, the shipped sound: the rewritten 940-word script, VibeVoice 7B in one pass with the corpus-clip prompts, `seam.py` gaps, retimed 0.90× |
+| `podcast-3host-onevoice-v1.m4a` | 4:56, the previous script with the same voice and joins, for the script A/B |
+| `podcast-3host-onevoice-director.m4a` | 5:05, v1 with the old director joins |
 | `podcast-3host-twostage.m4a` | 5:10, the alternate: VibeVoice's timing, each turn re-voiced in the host's own voice (IndexTTS-2.5), no back-channels, no overlaps, one shared room |
 | `podcast-3host-twostage-dry.m4a` | the same re-voice before the joins, chatter and room were fixed, for the A/B |
 | `podcast-3host-mia.m4a` | 4:56, 1006 words, Marques/Andrew/David, −16 LUFS |
-| `excerpt-onevoice.m4a` | 55 s: turns 5–10 of the shipped cut |
-| `excerpt-onevoice-director.m4a` | 55 s: the same turns with the old director joins |
+| `excerpt-onevoice.m4a` | 78 s: the buy advice through the fan story |
+| `excerpt-onevoice-v1.m4a` | 78 s: the same beat in the v1 script |
+| `excerpt-onevoice-director.m4a` | 55 s: turns 5–10 with the old director joins |
 | `excerpt-3host.m4a` | 60 s of the per-line cut, for a quick A/B |
 | `excerpt-twostage.m4a` | 53 s: the same six turns from the two-stage cut, for the A/B |
 | `podcast-5min-mia.m4a` | 4:43, 928 words, the earlier five-host cut |
@@ -115,13 +117,24 @@ are in [reports/cloning-pitch-fix.md](reports/cloning-pitch-fix.md).
 The three-host cut also exists as a one-pass render, `tools/vibecast.py`
 driving VibeVoice 7B over the whole script with one reference per speaker. It
 gets the recorded spectrum almost free (1.10 dB mean band error against 2.13 for
-the mixed build) and lands within 2.1 % WER, but it imposes its own idea of a
-podcast host's pitch: Marques 1.9 st high, David 2.1 st high, and 98 % talk
-with no gaps between turns. A gap pass (`tools/seam.py`) cuts at the quietest
+the mixed build) and landed at 2.1 % WER on the old script, but it imposes its
+own idea of a podcast host's pitch. With the corpus-clip prompts (`refc`) on the
+rewritten script it lands at identity 0.763 and −0.3 / −0.5 / −0.9 st against
+the corpus medians, 3.5 % raw word error (1.9 % once numerals are canonicalized;
+the rest is `M5` tokenized as two words and two inserted words). The raw
+render is 98 % talk with no gaps between turns. A gap pass (`tools/seam.py`) cuts at the quietest
 sample around each boundary and fills the pause with the render's own room at
-the same level, then retimes 0.90×: 84 % talk, 0.48 s median gap, and a largest
-join step of 0.003 of peak against 0.123 for the old director pass. The joins
+the same level, then retimes 0.90×: 81 % talk, 0.56 s median gap, and a median
+join step of 0.002 of peak against 0.123 for the old director pass. The joins
 were ours, not the model's.
+
+The script is written to the hosts' measured style rather than a generic
+podcast register: 940 words in 52 turns, 18-word median turn against 19–21 in
+their corpus, `like` 1.7 % of words, `I think` and `you know` both 2.1 per
+1,000. It adds the thesis the old cut was missing — this is the most AI laptop
+Apple ships with the least AI amount of memory — and pays off Andrew's
+contrarianism with the M4 he bought in August. `podcast-3host-onevoice-v1.m4a`
+is the old script for the A/B.
 
 Re-voicing each turn with the host's own clip is the obvious fix, and it does
 measure closer: `tools/twostage.py` keeps VibeVoice's turn timing and

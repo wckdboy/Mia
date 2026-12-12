@@ -254,33 +254,43 @@ each turn with its own performance: right timbre, right duration, flatter
 dynamics, 22 kHz vocoder. The one-pass gets timbre slightly wrong and the
 performance right, and performance wins.
 
-So the one-pass is the shipped sound and the two-stage is the alternate. Five
-local attempts to improve the one-pass, all measured the same way:
+So the one-pass is the shipped sound and the two-stage is the alternate. The
+runs on the v1 script, and the rewrite on the prompts that ship, all measured
+the same way:
 
 | run | reference | identity | median f0 (M/A/D) | verdict |
 |---|---|---|---|---|
-| shipped 7B | `refa`, 21–26 s from the source episodes | 0.768 | 121.8 / 115.9 / 111.9 | ships |
+| 7B, v1 script | `refa`, 21–26 s from the source episodes | 0.768 | 121.8 / 115.9 / 111.9 | shipped until the rewrite |
 | `refb` | the second source clip | 0.470 | — | voice swap: a turn of Andrew's answered in David's voice |
 | `refc` | top 4 corpus clips by identity, 20 s | 0.783 | 115.9 / 141.2 / 101.1 | best identity, Andrew +2.9 st |
 | `refd` | `refc` filtered to ±1.2 st of the host's median | 0.749 | 113.7 / 152.9 / 101.9 | worse |
 | cfg 1.8 | `refa` | 0.763 | 121.2 / 81.9* / 83.0* | no |
 | seed 1 | `refa` | 0.759 | — | no |
+| 7B, rewrite | `refc` | 0.763 | 107.2 / 117.6 / 94.5 | ships |
 
 \* `measure.py`'s yin median, not the flowcheck estimator; not comparable down
-the column, only across rows. The ships row is 0.792 for Andrew on the same
+the column, only across rows. The v1 row is 0.792 for Andrew on the same
 estimator.
 
 Two things fall out of this. Reference choice moves **register** far more than
 it moves identity: Andrew lands at 141 or 153 Hz from prompts whose own clips
 are 116–129 Hz, and no identity score predicts it. And identity does not rank
-the runs the way the ear does — `refc` is the highest-scoring build on this
-page and it is not the one to ship.
+the runs the way the ear does — on the v1 script `refc` was the highest-scoring
+build on this page and lost the A/B to `refa`.
 
-The remaining gap in the one-pass is register: Marques +1.9 st, David +2.1 st.
-A vocoder on top is what the last two rounds tried and it sounds worse. So the
-honest options are (a) a source clip where those two sit lower, or (b) a model
-that takes a pitch hint, which in 2026 means Qwen3-TTS's natural-language
-direction ("lower, more relaxed").
+The rewrite flipped that. Shorter turns pull `refa` down to 0.725 identity; on
+the same script `refc` holds 0.763 on the shipped chain and 0.770 on the direct
+render, and because its clips sit closer to each host's own median it also
+closes the register gap: −0.3 / −0.5 / −0.9 st against +1.9 / −0.7 / +2.1 for
+`refa` on v1. So the shipped cut uses `refc`, and the earlier pitch paragraph
+describes the v1 build rather than this one.
+
+The register result is better, not dependable: the same `refc` clips put
+Andrew at 141 Hz (+2.9 st) on the v1 script and at 117.6 Hz on the rewrite.
+Nothing in the reference predicts which. A vocoder on top is what the last two
+rounds tried and it sounds worse; the honest fixes are (a) a source clip where
+Marques and David sit lower, or (b) a model that takes a pitch hint, which in
+2026 means Qwen3-TTS's natural-language direction ("lower, more relaxed").
 
 ## The join was the director, not the model
 
@@ -294,12 +304,14 @@ join was therefore a stutter plus a room that got louder for half a second.
 `tools/seam.py` cuts at the quietest sample near the boundary, takes no
 padding, and fills the longer pause with flat 60 ms windows taken from the
 render's own silence, normalised to the level of the cut points. Both sides of
-a join are then the same voice in the same room. The largest sample step in
-the 60 ms around a join falls from 0.123 to 0.003 of peak (p90 0.243 → 0.011)
-on the shipped file: 296 s, identity 0.768 on the 38 turns long enough to
-embed, 84 % talk, gap p50 0.48 s. Three boundaries have no quiet run at all (the turns truly touch); those are left
-uncut rather than opening a word. The old cut is kept as
-`podcast-3host-onevoice-director.m4a` for the A/B.
+a join are then the same voice in the same room. At the cut itself the sample
+step is at most 0.004 of peak (median 0.002); the old director pass measured
+0.123 there. On the shipped file that gives 285 s, identity 0.763 across the
+51 turns long enough to embed, 81 % talk, gap p50 0.56 s. Two boundaries in
+this render have no quiet run at all (the turns truly touch); those are left
+uncut rather than opening a word. The v1 cut is kept as
+`podcast-3host-onevoice-v1.m4a`, and its old-director version as
+`podcast-3host-onevoice-director.m4a`, for the A/B.
 
 ### What the systems that sound human do
 
@@ -322,15 +334,48 @@ The common rule: the room is continuous and nobody re-normalises a turn. If a
 cut is unavoidable, cut in the room, at the quietest sample, and fill with the
 same room at the same level — which is what `seam.py` now does.
 
+## The script, rewritten to the way they actually talk
+
+The first script was 1,006 words in 42 turns, a 25-word median turn against
+19–21 in the corpus, `like` at 0.9 % of words against 2.1–2.6, and almost no
+`I think` or `you know`. It read like a column with names attached: a spec
+walk-through, then a buy-advice segment, then a gadget segment that arrived
+from another show.
+
+The rewrite is 940 words in 52 turns, 18-word median, `like` 1.7 %, `I think`
+and `you know` both 2.1 per 1,000. It keeps the beats that worked (the price
+hold, the missing 16-inch, the fan recording, "the most expensive Air") and
+adds the argument the first cut lacked: this is the most AI laptop Apple ships
+with the least AI amount of memory, and the chip is ready for models that do
+not fit in sixteen gigs. That gives the last third a thesis instead of a
+storage price list. Andrew's contrarianism now costs him something — he bought
+the M4 in August, his brother bought one on his recommendation, and the button
+is the Zoom call from earlier.
+
+Two facts were wrong in v1 and are fixed: the 2 TB upgrade is $600, not $800,
+and the launch is October 2025, so the "in twenty twenty six" line is gone.
+Timing, price, bandwidth, core counts and the missing Pro/Max were checked
+against the launch coverage.
+
+The voice did not come for free. With the old `refa` prompts the new script
+measured 0.725 identity, the short turns dragging the embeddings down and the
+timbre drifting; the corpus-clip prompts (`refc`) on the same script measure
+0.763 with register −0.3 / −0.5 / −0.9 st against the corpus medians. That is
+why the shipped cut uses `refc` even though the previous, longer script
+preferred `refa`. `podcast-3host-onevoice-v1.m4a` is the old script on the
+same voice chain, for the A/B.
+
 ## What ships
 
-- `podcast-3host-onevoice.m4a` — 296 s. The shipped sound: VibeVoice 7B
-  speaks the whole script in one pass, `seam.py` lengthens the pauses without
-  splicing, and it is retimed 0.90×. Identity 0.768 (38 turns ≥0.4 s),
-  register +1.9 / −0.7 / +2.1 st, content WER 2.1 %. The performance is the model's, which is why it
-  sounds like people.
-- `podcast-3host-onevoice-director.m4a` — 305 s, the same render with the old
-  director pass, kept for the join A/B.
+- `podcast-3host-onevoice.m4a` — 285 s. The shipped sound: the rewritten
+  940-word script, VibeVoice 7B in one pass with the `refc` prompts,
+  `seam.py` gaps, retimed 0.90×. Identity 0.763, register −0.3 / −0.5 / −0.9
+  st, 81 % talk, 0.56 s median gap. The performance is the model's, which is
+  why it sounds like people.
+- `podcast-3host-onevoice-v1.m4a` — 296 s, the previous script on the same
+  voice chain, for the script A/B.
+- `podcast-3host-onevoice-director.m4a` — 305 s, v1 with the old director
+  pass, kept for the join A/B.
 - `podcast-3host-twostage.m4a` — 310 s, the alternate. VibeVoice's timing,
   each turn re-voiced by IndexTTS-2.5 in the host's own clip: identity 0.784,
   band error 0.72 dB, floor −55.5 dBFS, WER 4.9 %. Measurably closer, audibly
@@ -339,9 +384,10 @@ same room at the same level — which is what `seam.py` now does.
   chatter and room were fixed. Kept for the A/B.
 - `podcast-3host-mia.m4a` — 296 s, per-line build. Identity 0.789, register
   within 0.7 st, dwell within 5 points, noise floor −54 dBFS.
-- `excerpt-onevoice.m4a` (56 s) and `excerpt-twostage.m4a` (53 s) — the same
-  six turns from each cut, for the A/B; `excerpt-3host.m4a` is 60 s of the
-  per-line build.
+- `excerpt-onevoice.m4a` (78 s) and `excerpt-onevoice-v1.m4a` (78 s) — the
+  buy advice through the fan story, old script against new; also
+  `excerpt-onevoice-director.m4a` (55 s) for the join A/B, and
+  `excerpt-twostage.m4a` (53 s) for the two-stage.
 
 ## Where this points
 
