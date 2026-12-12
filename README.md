@@ -86,18 +86,19 @@ episodes with them forever — all locally.
 | clone each voice + save the cast | `infinite_cast.py` | ~40 s |
 | write and render an episode | `/api/podcast` | ~45 s for 84 s of audio |
 
-The hardest version of this is an entire show. `tools/perline.py`
-renders each line solo in that host's cloned voice, re-voices it against the
-same reference, matches the host's spectrum, fits the line to their real
-words/second, then mixes it into a room with breaths, back-channels and
-overlaps. The output is in `samples/`:
+The hardest version of this is an entire show. Three ways of building one live
+in `samples/`: a single dialogue-model pass (VibeVoice 7B) that carries the
+performance, a per-line build where each line is cloned and mixed, and a
+two-stage build that keeps VibeVoice's timing but re-voices each turn in the
+host's own voice. The output is in `samples/`:
 
 | file | what |
 |---|---|
-| `podcast-3host-twostage.m4a` | 5:10, the same script: VibeVoice's timing, each turn re-voiced in the host's own voice (IndexTTS-2.5), no back-channels, no overlaps, one shared room |
+| `podcast-3host-onevoice.m4a` | 5:05, the shipped sound: VibeVoice 7B speaks the whole script in one pass, a director pass lays room tone into the gaps and retimes it 0.90× |
+| `podcast-3host-twostage.m4a` | 5:10, the alternate: VibeVoice's timing, each turn re-voiced in the host's own voice (IndexTTS-2.5), no back-channels, no overlaps, one shared room |
 | `podcast-3host-twostage-dry.m4a` | the same re-voice before the joins, chatter and room were fixed, for the A/B |
 | `podcast-3host-mia.m4a` | 4:56, 1006 words, Marques/Andrew/David, −16 LUFS |
-| `podcast-3host-onevoice.m4a` | the same script spoken by one dialogue model (VibeVoice 7B) in a single pass |
+| `excerpt-onevoice.m4a` | 60 s of the shipped one-pass cut |
 | `excerpt-3host.m4a` | 60 s of the per-line cut, for a quick A/B |
 | `excerpt-twostage.m4a` | the same 60 s from the two-stage cut |
 | `podcast-5min-mia.m4a` | 4:43, 928 words, the earlier five-host cut |
@@ -113,25 +114,34 @@ The three-host cut also exists as a one-pass render, `tools/vibecast.py`
 driving VibeVoice 7B over the whole script with one reference per speaker. It
 gets the recorded spectrum almost free (1.10 dB mean band error against 2.13 for
 the mixed build) and lands within 2.1 % WER, but it imposes its own idea of a
-podcast host's pitch: Marques 1.8 st high, David 2.3 st high, and 98 % talk
+podcast host's pitch: Marques 1.9 st high, David 2.3 st high, and 98 % talk
 with no gaps between turns. A director pass (`tools/director.py`) lays real room
-tone into those gaps and retimes it, which brings talk to 83 % and the floor to
-−60 dBFS.
+tone into those gaps and retimes it, which brings talk to 83 % and turns the cut
+into a conversation.
 
-The two failures point opposite ways, so the shipped build splits them:
-`tools/twostage.py` takes VibeVoice's turn timing and performance, then
-re-synthesizes each turn with IndexTTS-2.5 using the host's own clip as the
-timbre prompt and the VibeVoice turn as the emotion prompt. That measures 0.784
-identity with a 0.72 dB band error — the per-line build is 0.789/2.13 and the
-one-pass 0.768/1.10 — so it is the first cut that does not trade timbre for
+Re-voicing each turn with the host's own clip is the obvious fix, and it does
+measure closer: `tools/twostage.py` keeps VibeVoice's turn timing and
+performance, then re-synthesizes each turn with IndexTTS-2.5 using the host's
+clip as the timbre prompt and the VibeVoice turn as the emotion prompt —
+identity 0.784 with a 0.72 dB band error, against 0.789/2.13 per-line and
+0.768/1.10 one-pass. It is the first cut that does not trade timbre for
 spectrum.
 
-What the mixer has to get right is the edges. Clips fade over 20 ms, a
-talk-over ducks over 60 ms, every voice goes through the same two early
-reflections and the same 0.35 s tail, and no turn starts inside another, so a
-stop decays into the room instead of ending. Back-channels cut from the hosts'
-own recordings are off by default here: they were reading as three people
-murmuring behind whoever is talking. Floor −55.5 dBFS, band error 0.72 dB.
+By ear it is still the second-best voice. IndexTTS re-performs every line:
+right timbre, flatter dynamics, a 22 kHz vocoder, and a stiffer read. The
+one-pass gets timbre slightly wrong and the performance right, and performance
+is what a listener hears. So the one-pass ships and the two-stage is the
+alternate; reference-clip and guidance sweeps in
+[reports/three-host-dialogue-tts.md](reports/three-host-dialogue-tts.md) did
+not close the gap.
+
+What the mixer had to get right, for the two-stage cut, is the edges. Clips
+fade over 20 ms, a talk-over ducks over 60 ms, every voice goes through the
+same two early reflections and the same 0.35 s tail, and no turn starts inside
+another, so a stop decays into the room instead of ending. Back-channels cut
+from the hosts' own recordings are off by default here: they were reading as
+three people murmuring behind whoever is talking. Floor −55.5 dBFS, band error
+0.72 dB.
 
 Pitch range is the one thing still short. `tools/perform.py` lifts each line's
 pitch span to the take's with WORLD and expands the level envelope; it hits the

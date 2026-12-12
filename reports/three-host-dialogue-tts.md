@@ -242,22 +242,60 @@ re-shapes the waveform costs more than it buys. If the range is going to be
 fixed it has to come from the model — per-turn emotion labels, or a stronger
 emotion prompt — not from a vocoder on top.
 
+## Choosing the base: the one-pass wins by ear
+
+The two-stage measures better on identity and band error and yet, in the room,
+the one-pass sounds like the hosts and the two-stage sounds like three good
+impressions. That is the part the measurements cannot see. IndexTTS re-voices
+each turn with its own performance: right timbre, right duration, flatter
+dynamics, 22 kHz vocoder. The one-pass gets timbre slightly wrong and the
+performance right, and performance wins.
+
+So the one-pass is the shipped sound and the two-stage is the alternate. Five
+local attempts to improve the one-pass, all measured the same way:
+
+| run | reference | identity | median f0 (M/A/D) | verdict |
+|---|---|---|---|---|
+| shipped 7B | `refa`, 21–26 s from the source episodes | 0.768 | 121.8 / 115.9 / 111.9 | ships |
+| `refb` | the second source clip | 0.470 | — | voice swap: a turn of Andrew's answered in David's voice |
+| `refc` | top 4 corpus clips by identity, 20 s | 0.783 | 115.9 / 141.2 / 101.1 | best identity, Andrew +2.9 st |
+| `refd` | `refc` filtered to ±1.2 st of the host's median | 0.749 | 113.7 / 152.9 / 101.9 | worse |
+| cfg 1.8 | `refa` | 0.763 | 121.2 / 81.9* / 83.0* | no |
+| seed 1 | `refa` | 0.759 | — | no |
+
+\* `measure.py`'s yin median, not the flowcheck estimator; not comparable down
+the column, only across rows. The ships row is 0.792 for Andrew on the same
+estimator.
+
+Two things fall out of this. Reference choice moves **register** far more than
+it moves identity: Andrew lands at 141 or 153 Hz from prompts whose own clips
+are 116–129 Hz, and no identity score predicts it. And identity does not rank
+the runs the way the ear does — `refc` is the highest-scoring build on this
+page and it is not the one to ship.
+
+The remaining gap in the one-pass is register: Marques +1.9 st, David +2.1 st.
+A vocoder on top is what the last two rounds tried and it sounds worse. So the
+honest options are (a) a source clip where those two sit lower, or (b) a model
+that takes a pitch hint, which in 2026 means Qwen3-TTS's natural-language
+direction ("lower, more relaxed").
+
 ## What ships
 
-- `podcast-3host-twostage.m4a` — 310 s. VibeVoice's flow and timing, each
-  turn re-voiced by IndexTTS-2.5 with the host's own clip, no back-channels,
-  no overlaps, 20 ms fades and one shared room: identity 0.784, band error
-  0.72 dB, floor −55.5 dBFS, content WER 4.9 %.
-- `podcast-3host-twostage-dry.m4a` — 300 s, the cut before the joins, chatter
-  and room were fixed: same re-voice, with back-channels under the talking and
-  6 ms fades. Kept for the A/B.
+- `podcast-3host-onevoice.m4a` — 305 s. The shipped sound: VibeVoice 7B
+  speaks the whole script in one pass, the director lays real room tone into
+  the pauses it does not take, and it is retimed 0.90×. Identity 0.768,
+  register +1.9 / −0.7 / +2.1 st, content WER 2.1 % (4.1 % after the director
+  pass). The performance is the model's, which is why it sounds like people.
+- `podcast-3host-twostage.m4a` — 310 s, the alternate. VibeVoice's timing,
+  each turn re-voiced by IndexTTS-2.5 in the host's own clip: identity 0.784,
+  band error 0.72 dB, floor −55.5 dBFS, WER 4.9 %. Measurably closer, audibly
+  stiffer.
+- `podcast-3host-twostage-dry.m4a` — 300 s, that build before the joins,
+  chatter and room were fixed. Kept for the A/B.
 - `podcast-3host-mia.m4a` — 296 s, per-line build. Identity 0.789, register
   within 0.7 st, dwell within 5 points, noise floor −54 dBFS.
-- `podcast-3host-onevoice.m4a` — 305 s, VibeVoice 7B in one pass, with the
-  director pass (real room tone in the gaps) and a 0.90× retime. Spectrally
-  the most natural timing, pitched least like the hosts.
-- `excerpt-3host.m4a` and `excerpt-twostage.m4a` — 60 s each, from the
-  per-line and the performance build, for an A/B.
+- `excerpt-onevoice.m4a`, `excerpt-3host.m4a`, `excerpt-twostage.m4a` — 60 s
+  each, for the A/B.
 
 ## Where this points
 
