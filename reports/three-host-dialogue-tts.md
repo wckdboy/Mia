@@ -355,15 +355,42 @@ The first script was 1,006 words in 42 turns, a 25-word median turn against
 walk-through, then a buy-advice segment, then a gadget segment that arrived
 from another show.
 
-The rewrite is 940 words in 52 turns, 18-word median, `like` 1.7 %, `I think`
-and `you know` both 2.1 per 1,000. It keeps the beats that worked (the price
-hold, the missing 16-inch, the fan recording, "the most expensive Air") and
-adds the argument the first cut lacked: this is the most AI laptop Apple ships
-with the least AI amount of memory, and the chip is ready for models that do
-not fit in sixteen gigs. That gives the last third a thesis instead of a
-storage price list. Andrew's contrarianism now costs him something — he bought
-the M4 in August, his brother bought one on his recommendation, and the button
-is the Zoom call from earlier.
+The content rewrite is 940 words in 52 turns, 18-word median, `like` 1.7 %,
+`I think` and `you know` both 2.1 per 1,000. It keeps the beats that worked
+(the price hold, the missing 16-inch, the fan recording, "the most expensive
+Air") and adds the argument the first cut lacked: this is the most AI laptop
+Apple ships with the least AI amount of memory, and the chip is ready for
+models that do not fit in sixteen gigs. That gives the last third a thesis
+instead of a storage price list. Andrew's contrarianism now costs him
+something — he bought the M4 in August, his brother bought one on his
+recommendation, and the button is the Zoom call from earlier.
+
+### The rhythm pass
+
+The content was fixed; the performance was still even. That cut was 52 turns
+that alternated almost perfectly (two same-speaker runs in 52 turns), only 3
+questions, no exclamations, and a turn-length CV of 0.47. Every host got one
+tidy paragraph at a time. That is what "too consistent / robotic" sounds like.
+
+`tools/scriptcheck.py` turns the four habits into numbers: rhythm,
+turn-taking, stakes and repeated openers. The shipped script is 866 words in
+67 turns with a CV of 0.80, 31 % short turns, 8 questions, 3 exclamations, 5
+speaker runs (max 3), and no opener used more than four times. It is shorter
+than the 940-word version and feels longer, because the reactions replaced
+explanation:
+
+> **David:** I'm one of them.
+> **David:** It's a very small club.
+> **David:** Ran Whisper large on a two hour interview last week. On battery.
+
+and
+
+> **Marques:** The fan is the whole difference, though.
+> **Marques:** I exported a forty minute timeline on the M5, on battery, in a
+> hotel room. The fan never came on. Not once.
+
+The rules are in `studio/SCRIPTING.md`; the checker is the same one
+`studio.py check` runs before it spends eight minutes rendering.
 
 Two facts were wrong in v1 and are fixed: the 2 TB upgrade is $600, not $800,
 and the launch is October 2025, so the "in twenty twenty six" line is gone.
@@ -378,14 +405,67 @@ why the shipped cut uses `refc` even though the previous, longer script
 preferred `refa`. `podcast-3host-onevoice-v1.m4a` is the old script on the old
 prompts, for the A/B.
 
+## The studio
+
+Everything above lived in `/tmp` and one-off commands. `studio/` is the
+package: a voice pack (`voices/waveform3.json` plus the three 20 s
+references), the M5 episode, an episode template and a plain-text template.
+`tools/studio.py` runs the shipped chain in one command — validate and score
+the script, one VibeVoice pass, align, optionally seam, retime, master, and
+write the m4a, transcript and a manifest with the model, seed, refs and
+hashes. `tools/scriptcheck.py` is the script linter behind `studio.py check`.
+
+The app's Podcast mode stays the fast path (Chatterbox, two voices, ~45 s).
+The studio is the quality path: three cloned hosts, one continuous take,
+about nine minutes for a four-minute episode on an M5 Pro. The defaults are
+the take that shipped: 7B, `refc`, no cuts, 0.90×, −16 LUFS.
+
+### The studio cut
+
+The first render through the package is also the rhythm pass above: 866 words,
+67 turns, 271.7 s. The render itself was 244.5 s in 466 s (0.52× realtime);
+alignment and mastering add about two minutes.
+
+| what | studio cut | previous 940-word cut |
+|---|---|---|
+| duration | 271.7 s | 258.6 s |
+| script checks | 10 / 10 | 5 / 10 |
+| turn-length CV | 0.80 | 0.47 |
+| short turns | 31 % | 6 % |
+| speaker runs | 5 (max 3) | 2 (max 2) |
+| plan talk | 92.2 % | 95.5 % |
+| gaps p50 / p90 | 0.16 / 0.76 s | 0.16 s / — |
+| identity, turns ≥ 8 words | 0.771 / 0.828 / 0.758 | 0.772 pooled |
+| identity, all turns | 0.700 | — |
+| register, turns ≥ 8 words | +1.0 / +1.0 / +1.8 st | −0.6 / −0.5 / −0.9 |
+| WER, whole file | 3.3 % | 3.3 % |
+
+The all-turn identity is not comparable: a four-word "No." or "I did." gives
+the speaker embedder almost nothing, and those turns measure 0.533 while turns
+of eight words or more measure 0.786 pooled. On the same length band the
+timbre is where the previous cut left it. The register is 1–2 st higher,
+which is the performance: more exclamations, more reactions, a more animated
+read. That is the trade the rhythm pass makes, and it is the one thing to
+judge by ear.
+
+`excerpt-studio.m4a` (91 s) is the same buy-advice beat as
+`excerpt-onevoice.m4a` (78 s), so the two scripts can be compared without
+listening to two full episodes. It is longer because the reactions are turns
+now, not commas; the speech itself runs at 3.74 words/s before the 0.90×
+retime.
+
 ## What ships
 
-- `podcast-3host-onevoice.m4a` — 258 s. The shipped sound: the rewritten
-  940-word script, VibeVoice 7B in one pass with the `refc` prompts, no cuts,
-  retimed 0.90×. Identity 0.772, register −0.6 / −0.5 / −0.9 st, 95.5 % talk,
-  0.16 s median gap. The performance is the model's, which is why it sounds
-  like people.
-- `podcast-3host-onevoice-seam.m4a` — 285 s, the same render with `seam.py`
+- `podcast-3host-studio.m4a` — 272 s. The studio cut: the 866-word rhythm
+  pass, 67 turns, VibeVoice 7B in one pass with the `refc` prompts, no cuts,
+  retimed 0.90×. The performance is the model's; the script is what changed.
+- `excerpt-studio.m4a` — 91 s, the buy-advice beat from that cut, same beat
+  as `excerpt-onevoice.m4a`, for the script A/B.
+- `podcast-3host-onevoice.m4a` — 258 s. The previous cut: the 940-word
+  script, VibeVoice 7B in one pass with the `refc` prompts, no cuts, retimed
+  0.90×. Identity 0.772, register −0.6 / −0.5 / −0.9 st, 95.5 % talk, 0.16 s
+  median gap.
+- `podcast-3host-onevoice-seam.m4a` — 285 s, that render with `seam.py`
   gaps: identity 0.763, 81 % talk, 0.56 s median gap. The gap A/B.
 - `podcast-3host-onevoice-v1.m4a` — 296 s, the v1 script on the old
   `refa` prompts, for the script A/B.

@@ -17,3 +17,8 @@ samples/podcast-3host-onevoice-v1.m4a
 samples/excerpt-onevoice-v1.m4a
 samples/podcast-3host-onevoice-seam.m4a
 samples/excerpt-onevoice-seam.m4a
+studio/voices/waveform3/marques.wav
+studio/voices/waveform3/andrew.wav
+studio/voices/waveform3/david.wav
+samples/podcast-3host-studio.m4a
+samples/excerpt-studio.m4a

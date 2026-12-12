@@ -67,6 +67,25 @@ words and the time of day:
 | **Sleep** | Slow, quiet, question-free drifting for winding down. |
 | **Auto** | Chooses from context: "podcast" words, "can't sleep", or late-night hours. |
 
+## Make an episode
+
+The shipped three-host sound is a one-command studio. Write the script, check
+it, render it:
+
+```bash
+.venv/bin/python tools/studio.py check studio/episodes/m5-macbook-pro.json
+.venv/bin/python tools/studio.py render studio/episodes/m5-macbook-pro.json
+```
+
+The output is an m4a, a transcript and a manifest in `studio/out/`, with the
+voice pack, model, seed and retime recorded. Scripts can be plain
+`Name: line` text (`studio.py import`) or JSON. `studio.py check` scores the
+things that make a script sound written rather than spoken: turn-length
+variation, short reactions, questions, speaker runs, openers. The studio
+ships the Waveform three voice pack (Marques, Andrew, David), the M5 episode,
+a template, and [SCRIPTING.md](studio/SCRIPTING.md); the full guide is
+[studio/README.md](studio/README.md).
+
 ## Infinite podcast: clone a podcast you love
 
 `tools/` turns any podcast episode into a cast of cloned voices, then writes new
@@ -94,8 +113,10 @@ host's own voice. The output is in `samples/`:
 
 | file | what |
 |---|---|
-| `podcast-3host-onevoice.m4a` | 4:19, the shipped sound: the rewritten 940-word script, VibeVoice 7B in one pass, no cuts, retimed 0.90× |
-| `podcast-3host-onevoice-seam.m4a` | 4:45, the same render with `seam.py` gaps, for the gap A/B |
+| `podcast-3host-studio.m4a` | 4:32, the studio cut: the 866-word rhythm pass, 67 turns, VibeVoice 7B in one pass, no cuts, retimed 0.90× |
+| `excerpt-studio.m4a` | 1:31, the same buy-advice beat as `excerpt-onevoice.m4a`, for the script A/B |
+| `podcast-3host-onevoice.m4a` | 4:19, the previous 940-word script on the same voice pack, one pass, no cuts, retimed 0.90× |
+| `podcast-3host-onevoice-seam.m4a` | 4:45, that render with `seam.py` gaps, for the gap A/B |
 | `podcast-3host-onevoice-v1.m4a` | 4:56, the v1 script on the old `refa` prompts, for the script A/B |
 | `podcast-3host-onevoice-director.m4a` | 5:05, v1 with the old director joins |
 | `podcast-3host-twostage.m4a` | 5:10, the alternate: VibeVoice's timing, each turn re-voiced in the host's own voice (IndexTTS-2.5), no back-channels, no overlaps, one shared room |
@@ -121,11 +142,17 @@ driving VibeVoice 7B over the whole script with one reference per speaker. It
 gets the recorded spectrum almost free (1.10 dB mean band error against 2.13 for
 the mixed build) and landed at 2.1 % WER on the old script, but it imposes its
 own idea of a podcast host's pitch. With the corpus-clip prompts (`refc`) on the
-rewritten script it lands at identity 0.772 and −0.6 / −0.5 / −0.9 st against
+940-word script it lands at identity 0.772 and −0.6 / −0.5 / −0.9 st against
 the corpus medians, 3.3 % raw word error (2.5 % once numerals are
 canonicalized; the rest is `M5` tokenized as two words and a few inserted
-words). The shipped cut retimes it 0.90× and leaves the model's own pauses
-alone: 95.5 % talk, 0.16 s median gap, 3.74 words/s of speech.
+words). That cut retimes it 0.90× and leaves the model's own pauses alone:
+95.5 % talk, 0.16 s median gap, 3.74 words/s of speech.
+
+The studio cut is the rhythm pass: 866 words in 67 turns, 10/10 on the
+script checker, 92 % talk in the plan, the same 3.3 % WER, and identity on
+turns of eight words or more at 0.786 pooled. The all-turn average falls to
+0.700 because a four-word reaction gives the speaker embedder almost nothing;
+same-length turns are where the timbre actually lives.
 
 The pauses were already in the render. `tools/seam.py` replaced them with
 0.30–0.70 s of flat room at every boundary, which on the v1 script's 42 turns
@@ -135,12 +162,15 @@ kept as `podcast-3host-onevoice-seam.m4a` (81 % talk, 0.56 s median gap) for
 the A/B.
 
 The script is written to the hosts' measured style rather than a generic
-podcast register: 940 words in 52 turns, 18-word median turn against 19–21 in
-their corpus, `like` 1.7 % of words, `I think` and `you know` both 2.1 per
-1,000. It adds the thesis the old cut was missing — this is the most AI laptop
-Apple ships with the least AI amount of memory — and pays off Andrew's
-contrarianism with the M4 he bought in August. `podcast-3host-onevoice-v1.m4a`
-is the old script for the A/B.
+podcast register. The current pass is shorter and more interruptible than the
+first: 866 words in 67 turns, 31 % of turns five words or fewer, 8 questions,
+5 same-speaker runs, a turn-length CV of 0.80. It keeps the thesis — this is
+the most AI laptop Apple ships with the least AI amount of memory — and pays
+off Andrew's contrarianism with the M4 he bought in August. The previous
+940-word, 52-turn cut and the v1 script are kept for the A/B
+(`podcast-3host-onevoice.m4a`, `podcast-3host-onevoice-v1.m4a`), and
+`excerpt-studio.m4a` against `excerpt-onevoice.m4a` is the same-beat
+comparison.
 
 Re-voicing each turn with the host's own clip is the obvious fix, and it does
 measure closer: `tools/twostage.py` keeps VibeVoice's turn timing and

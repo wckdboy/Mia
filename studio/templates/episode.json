@@ -1,0 +1,14 @@
+{
+  "title": "Episode title",
+  "cast": "waveform3",
+  "hosts": [
+    {"name": "Marques", "vibe": "anchor"},
+    {"name": "Andrew", "vibe": "contrarian"},
+    {"name": "David", "vibe": "warm and verbose"}
+  ],
+  "turns": [
+    {"speaker": "Marques", "text": "Open with the one thing that changed, not the product name."},
+    {"speaker": "Andrew", "text": "Answer it before the audience settles. Short."},
+    {"speaker": "David", "text": "Then bring the detail nobody else has: a test, a number, a machine on a desk."}
+  ]
+}

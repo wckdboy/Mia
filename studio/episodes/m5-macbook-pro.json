@@ -1,0 +1,276 @@
+{
+  "title": "The M5 MacBook Pro is a spec bump, and that's the story",
+  "slug": "m5-macbook-pro",
+  "cast": "waveform3",
+  "note": "Three-host cut, written for spoken rhythm and checked with tools/scriptcheck.py. Facts checked against the October 2025 launch: 14-inch only, one chip, 16 GB base, $1599 unchanged, 120 -> 153 GB/s, 2 TB +$600, no M5 Pro/Max at launch.",
+  "turns": [
+    {
+      "speaker": "Marques",
+      "text": "Apple shipped a new MacBook Pro this week and didn't hold an event."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "And nobody noticed."
+    },
+    {
+      "speaker": "Marques",
+      "text": "No event. No keynote. A press release, a product page, and a laptop that looks exactly like the last one."
+    },
+    {
+      "speaker": "David",
+      "text": "Wait. The price didn't move either?"
+    },
+    {
+      "speaker": "Andrew",
+      "text": "Fifteen ninety nine. Same as the M4."
+    },
+    {
+      "speaker": "David",
+      "text": "Story is the price. Not the chip."
+    },
+    {
+      "speaker": "Marques",
+      "text": "One thing actually changed: the chip."
+    },
+    {
+      "speaker": "David",
+      "text": "Sixteen core neural engine. Neural accelerators in every GPU core. And memory bandwidth from a hundred twenty to a hundred fifty three gigabytes a second."
+    },
+    {
+      "speaker": "Marques",
+      "text": "Say that last one like a human."
+    },
+    {
+      "speaker": "David",
+      "text": "Twenty eight percent more bandwidth. For local models, that's the wall. It's not compute. It's how fast you can pull the weights."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "Which matters to nine people."
+    },
+    {
+      "speaker": "David",
+      "text": "I'm one of them."
+    },
+    {
+      "speaker": "David",
+      "text": "It's a very small club."
+    },
+    {
+      "speaker": "David",
+      "text": "Ran Whisper large on a two hour interview last week. On battery. Not plugged in, not on a desk. Just the laptop on my knees in the kitchen. It finished before the coffee did."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "Not a workflow. A flex."
+    },
+    {
+      "speaker": "David",
+      "text": "My M1 Max couldn't do that."
+    },
+    {
+      "speaker": "Marques",
+      "text": "Sustained load is the point. That's why the Pro exists."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "And the part nobody says out loud? There's no sixteen inch."
+    },
+    {
+      "speaker": "Marques",
+      "text": "No M5 Pro. No M5 Max."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "So if you want the big screen, you're buying last year's laptop at last year's price, from a page that still says M4 Pro on it. The base die is the one you can build in volume, so it ships alone."
+    },
+    {
+      "speaker": "David",
+      "text": "Still a very good laptop."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "Don't!"
+    },
+    {
+      "speaker": "David",
+      "text": "I'm just saying."
+    },
+    {
+      "speaker": "Marques",
+      "text": "Okay. The question people actually have. You're on an M1 Pro. Do you buy this?"
+    },
+    {
+      "speaker": "Andrew",
+      "text": "No."
+    },
+    {
+      "speaker": "Marques",
+      "text": "That's it? Just no?"
+    },
+    {
+      "speaker": "Andrew",
+      "text": "Wait for the M5 Pro. The thing that's slow on your M1 isn't the neural engine. It's everything else."
+    },
+    {
+      "speaker": "David",
+      "text": "See, I disagree. And I say that as the M1 guy."
+    },
+    {
+      "speaker": "Marques",
+      "text": "Go on."
+    },
+    {
+      "speaker": "David",
+      "text": "My M1 Max is fine. But fine is doing a lot of work in that sentence. The fans spin up on a Zoom call now."
+    },
+    {
+      "speaker": "Marques",
+      "text": "A Zoom call. How?"
+    },
+    {
+      "speaker": "David",
+      "text": "Background blur. A second display. Two streams decoding. It's not one thing. It's six small things, and they all land on the GPU. So the fan has to do something."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "What do you actually do on it?"
+    },
+    {
+      "speaker": "David",
+      "text": "Zoom. Xcode. Too many tabs. A podcast edit once a week."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "Then buy the Air. Put the savings into RAM. Stop pretending you need a Pro."
+    },
+    {
+      "speaker": "David",
+      "text": "For a lot of people, yeah. No rendering, no local models? The Air is the same class of chip, no fan, and it's cheaper."
+    },
+    {
+      "speaker": "Marques",
+      "text": "The fan is the whole difference, though."
+    },
+    {
+      "speaker": "Marques",
+      "text": "I exported a forty minute timeline on the M5, on battery, in a hotel room, with the window open and the air conditioning off. The fan never came on. Not once. I kept opening Activity Monitor like a maniac."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "You recorded the room to prove a fan wasn't there."
+    },
+    {
+      "speaker": "Marques",
+      "text": "I did."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "Most Marques thing I've ever heard."
+    },
+    {
+      "speaker": "Marques",
+      "text": "Recorded it because I didn't believe it. It's a fanless laptop with a fan in it."
+    },
+    {
+      "speaker": "David",
+      "text": "The thermal story in one sentence. It idles lower, ramps later, and you only hear it if you're compressing for twenty minutes straight. Which almost nobody does."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "Nobody is. Everybody's on a video call and calling it work."
+    },
+    {
+      "speaker": "Marques",
+      "text": "Storage. Two terabytes is six hundred dollars. Hasn't moved in four years."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "Because the parts that cost money are the parts that didn't change. The chip got better. The bill stayed the same. And the base storage is still five twelve."
+    },
+    {
+      "speaker": "Marques",
+      "text": "Sixteen gigs of base memory. On a fifteen ninety nine laptop. Somebody in the chat asked if that's enough for Final Cut."
+    },
+    {
+      "speaker": "David",
+      "text": "The funny part is this is the most AI laptop Apple ships, with the neural accelerators and the bandwidth, and sixteen gigs is the least AI amount of memory. That's the whole tension."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "The chip is ready for models you can't fit in it."
+    },
+    {
+      "speaker": "Marques",
+      "text": "Which is the whole problem."
+    },
+    {
+      "speaker": "Marques",
+      "text": "That's the M5."
+    },
+    {
+      "speaker": "David",
+      "text": "It's enough to open Final Cut. It's not enough to keep it open with a timeline that has effects on it."
+    },
+    {
+      "speaker": "Marques",
+      "text": "So what's the honest answer?"
+    },
+    {
+      "speaker": "David",
+      "text": "Sixteen is fine. Thirty two is comfortable. And the upgrade is the actual price of the laptop."
+    },
+    {
+      "speaker": "David",
+      "text": "Memory is four hundred. A terabyte is two hundred. Now you're at twenty two hundred for a laptop that looks identical to the one on the shelf."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "And that's fine. The person buying this isn't price sensitive. They're buying a tool, and the tool works."
+    },
+    {
+      "speaker": "Marques",
+      "text": "You bought the M4 in August."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "I did."
+    },
+    {
+      "speaker": "Marques",
+      "text": "This is your coping mechanism."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "It's a very expensive coping mechanism. My brother bought one too. On my recommendation. He's on a Zoom call right now."
+    },
+    {
+      "speaker": "Marques",
+      "text": "There it is!"
+    },
+    {
+      "speaker": "Marques",
+      "text": "M4 isn't suddenly bad because a five exists. It's the same laptop it was last week, for less money, and it'll be that for another year. Buying one in August wasn't a mistake. It was just early."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "Most of tech, really. We just don't put it in the headline."
+    },
+    {
+      "speaker": "David",
+      "text": "And the M5 is the most boring laptop Apple makes."
+    },
+    {
+      "speaker": "Marques",
+      "text": "That's the point. If you can't tell it's new from across the room, buy the cheaper one, or wait a year."
+    },
+    {
+      "speaker": "Andrew",
+      "text": "Or the more expensive Air!"
+    },
+    {
+      "speaker": "Marques",
+      "text": "Thanks for listening."
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+# Write the episode as a transcript. Import it with:
+#   .venv/bin/python tools/studio.py import studio/templates/episode.txt --title "My episode"
+#
+# One turn per line: "Name: text". A line without "Name:" continues the turn.
+# Keep the speakers in the waveform3 pack: Marques, Andrew, David.
+
+Marques: Apple shipped a new MacBook Pro this week.
+
+Andrew: And nobody noticed.
+
+David: Wait. The price didn't move either?
+
+Marques: No event. No keynote. A press release and a product page.
+
+Andrew: Fifteen ninety nine. Same as the M4.
+
+David: That's the story. Not the chip.

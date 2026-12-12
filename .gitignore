@@ -16,3 +16,7 @@ data/*
 !data/refs/
 data/refs/*
 !data/refs/producer_anchors.json
+
+# studio intermediates and outputs
+build/
+studio/out/

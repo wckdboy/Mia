@@ -19,6 +19,8 @@ feed_dl.py  →  diarize.py  →  infinite_cast.py  →  /api/podcast
 | `localpool.py` | Renders a few takes per turn from two local engines (Chatterbox, Drama 3), so the picker has something to choose between. ~16 min for 47 turns, no GPU. |
 | `pickpro.py` | Chooses one take per turn against the host's own register, range, dwell, line fall and movement; identity is a floor. |
 | `vibecast.py` | Renders a whole multi-host script in one VibeVoice pass, one reference clip per speaker. |
+| `studio.py` | One command from script to finished episode: validate and score the script, render one VibeVoice pass, align, retime, master, and write the m4a, transcript and manifest. |
+| `scriptcheck.py` | The script diagnostics behind `studio.py check`: rhythm, turn-taking, stakes, repeated openers. |
 | `alignplan.py` | Recovers per-turn timings from a one-pass render with Qwen3-ForcedAligner, so the per-line measuring tools apply. |
 | `splitplan.py` | Cuts a one-pass render into per-turn files using that plan. |
 | `director.py` | Lays real room tone into the gaps of a one-pass render and retimes it, so a continuous take gets the pacing of the show. Superseded for joins by `seam.py`. |

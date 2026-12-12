@@ -1,0 +1,25 @@
+{
+  "id": "waveform3",
+  "label": "Waveform three",
+  "note": "Zero-shot VibeVoice-7B prompts for the three-host cut. Each reference is a 20 s clip chosen for identity and for sitting near the host's own median register: 109 / 121 / 99 Hz. The pack is the shipped sound; keep clips at 24 kHz mono, clean, one speaker, no music.",
+  "hosts": [
+    {
+      "name": "Marques",
+      "vibe": "anchor: frames the story, asks the question the listener has",
+      "register_hz": 109.3,
+      "ref": "waveform3/marques.wav"
+    },
+    {
+      "name": "Andrew",
+      "vibe": "contrarian: reduces a claim to a number, deadpan, owns the mistake",
+      "register_hz": 121.2,
+      "ref": "waveform3/andrew.wav"
+    },
+    {
+      "name": "David",
+      "vibe": "warm and verbose: brings a test, a machine, a story",
+      "register_hz": 99.3,
+      "ref": "waveform3/david.wav"
+    }
+  ]
+}
