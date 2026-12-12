@@ -282,13 +282,55 @@ honest options are (a) a source clip where those two sit lower, or (b) a model
 that takes a pitch hint, which in 2026 means Qwen3-TTS's natural-language
 direction ("lower, more relaxed").
 
+## The join was the director, not the model
+
+The one-pass model never splices. Our post-pass did. `director.py` cut at the
+forced-alignment boundary, kept 100 ms of tail and 80 ms of head, and inserted
+recorded room tone at −34 dBFS. With real gaps of 30–80 ms, the padding
+crossed into the neighbouring turn (at one boundary the audio is −18 dBFS right
+on the cut), and the tone sat about 20 dB above the model's own floor. Every
+join was therefore a stutter plus a room that got louder for half a second.
+
+`tools/seam.py` cuts at the quietest sample near the boundary, takes no
+padding, and fills the longer pause with flat 60 ms windows taken from the
+render's own silence, normalised to the level of the cut points. Both sides of
+a join are then the same voice in the same room. The largest sample step in
+the 60 ms around a join falls from 0.123 to 0.003 of peak (p90 0.243 → 0.011)
+on the shipped file: 296 s, identity 0.768 on the 38 turns long enough to
+embed, 84 % talk, gap p50 0.48 s. Three boundaries have no quiet run at all (the turns truly touch); those are left
+uncut rather than opening a word. The old cut is kept as
+`podcast-3host-onevoice-director.m4a` for the A/B.
+
+### What the systems that sound human do
+
+- **NotebookLM** sends the whole two-host script to Gemini's multi-speaker TTS
+  in one request (`multiSpeakerVoiceConfig`, one voice per speaker) and gets one
+  continuous audio stream back. There are no per-turn files to join, which is
+  the entire trick. The API limit is two speakers.
+- **Gemini Live** is speech-to-speech: audio tokens go into the same model
+  that produces the reply, so there is no text→TTS boundary at all. Turn
+  taking, overlap and barge-in are learned, not scheduled.
+- **Sesame CSM** is one Llama backbone plus a Mimi RVQ decoder conditioned on
+  the previous turns' *audio*, so prosody and timing carry across a turn
+  boundary. It is still turn-based and still needs an LLM for the words, but
+  the next turn starts from how the last one sounded.
+- **VibeVoice / MOSS-TTSD** do the same thing for a whole episode in one
+  context. VibeVoice's own inter-turn gap is part of the generated stream;
+  the seam only appeared when we cut it.
+
+The common rule: the room is continuous and nobody re-normalises a turn. If a
+cut is unavoidable, cut in the room, at the quietest sample, and fill with the
+same room at the same level — which is what `seam.py` now does.
+
 ## What ships
 
-- `podcast-3host-onevoice.m4a` — 305 s. The shipped sound: VibeVoice 7B
-  speaks the whole script in one pass, the director lays real room tone into
-  the pauses it does not take, and it is retimed 0.90×. Identity 0.768,
-  register +1.9 / −0.7 / +2.1 st, content WER 2.1 % (4.1 % after the director
-  pass). The performance is the model's, which is why it sounds like people.
+- `podcast-3host-onevoice.m4a` — 296 s. The shipped sound: VibeVoice 7B
+  speaks the whole script in one pass, `seam.py` lengthens the pauses without
+  splicing, and it is retimed 0.90×. Identity 0.768 (38 turns ≥0.4 s),
+  register +1.9 / −0.7 / +2.1 st, content WER 2.1 %. The performance is the model's, which is why it
+  sounds like people.
+- `podcast-3host-onevoice-director.m4a` — 305 s, the same render with the old
+  director pass, kept for the join A/B.
 - `podcast-3host-twostage.m4a` — 310 s, the alternate. VibeVoice's timing,
   each turn re-voiced by IndexTTS-2.5 in the host's own clip: identity 0.784,
   band error 0.72 dB, floor −55.5 dBFS, WER 4.9 %. Measurably closer, audibly

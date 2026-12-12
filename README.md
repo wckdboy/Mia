@@ -94,11 +94,13 @@ host's own voice. The output is in `samples/`:
 
 | file | what |
 |---|---|
-| `podcast-3host-onevoice.m4a` | 5:05, the shipped sound: VibeVoice 7B speaks the whole script in one pass, a director pass lays room tone into the gaps and retimes it 0.90× |
+| `podcast-3host-onevoice.m4a` | 4:56, the shipped sound: VibeVoice 7B speaks the whole script in one pass, `seam.py` lengthens the pauses without splicing, retimed 0.90× |
+| `podcast-3host-onevoice-director.m4a` | 5:05, the same render with the old director pass, for the join A/B |
 | `podcast-3host-twostage.m4a` | 5:10, the alternate: VibeVoice's timing, each turn re-voiced in the host's own voice (IndexTTS-2.5), no back-channels, no overlaps, one shared room |
 | `podcast-3host-twostage-dry.m4a` | the same re-voice before the joins, chatter and room were fixed, for the A/B |
 | `podcast-3host-mia.m4a` | 4:56, 1006 words, Marques/Andrew/David, −16 LUFS |
-| `excerpt-onevoice.m4a` | 56 s: turns 5–10 of the shipped cut |
+| `excerpt-onevoice.m4a` | 55 s: turns 5–10 of the shipped cut |
+| `excerpt-onevoice-director.m4a` | 55 s: the same turns with the old director joins |
 | `excerpt-3host.m4a` | 60 s of the per-line cut, for a quick A/B |
 | `excerpt-twostage.m4a` | 53 s: the same six turns from the two-stage cut, for the A/B |
 | `podcast-5min-mia.m4a` | 4:43, 928 words, the earlier five-host cut |
@@ -115,9 +117,11 @@ driving VibeVoice 7B over the whole script with one reference per speaker. It
 gets the recorded spectrum almost free (1.10 dB mean band error against 2.13 for
 the mixed build) and lands within 2.1 % WER, but it imposes its own idea of a
 podcast host's pitch: Marques 1.9 st high, David 2.1 st high, and 98 % talk
-with no gaps between turns. A director pass (`tools/director.py`) lays real room
-tone into those gaps and retimes it, which brings talk to 83 % and turns the cut
-into a conversation.
+with no gaps between turns. A gap pass (`tools/seam.py`) cuts at the quietest
+sample around each boundary and fills the pause with the render's own room at
+the same level, then retimes 0.90×: 84 % talk, 0.48 s median gap, and a largest
+join step of 0.003 of peak against 0.123 for the old director pass. The joins
+were ours, not the model's.
 
 Re-voicing each turn with the host's own clip is the obvious fix, and it does
 measure closer: `tools/twostage.py` keeps VibeVoice's turn timing and
