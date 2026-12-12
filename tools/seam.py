@@ -10,6 +10,11 @@ This tool finds the actual quiet run at each boundary and cuts there, then
 fills the new pause with pieces of the render's own quiet audio. Both sides of
 a join are then the same voice in the same room, at the same level.
 
+It is optional. A VibeVoice take already pauses (0.16 s median, 0.40 s p90 on
+the 52-turn rewrite), and replacing that with 0.30-0.70 s at every boundary
+sounds like a hole after each line. Reach for this when the take is too dense,
+not by default.
+
     tools/seam.py --audio /tmp/vv7/direct.wav --plan /tmp/vv7/plan.json \
         --out /tmp/vv7/seam.wav
 """

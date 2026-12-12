@@ -94,13 +94,15 @@ host's own voice. The output is in `samples/`:
 
 | file | what |
 |---|---|
-| `podcast-3host-onevoice.m4a` | 4:45, the shipped sound: the rewritten 940-word script, VibeVoice 7B in one pass with the corpus-clip prompts, `seam.py` gaps, retimed 0.90× |
+| `podcast-3host-onevoice.m4a` | 4:19, the shipped sound: the rewritten 940-word script, VibeVoice 7B in one pass, no cuts, retimed 0.90× |
+| `podcast-3host-onevoice-seam.m4a` | 4:45, the same render with `seam.py` gaps, for the gap A/B |
 | `podcast-3host-onevoice-v1.m4a` | 4:56, the v1 script on the old `refa` prompts, for the script A/B |
 | `podcast-3host-onevoice-director.m4a` | 5:05, v1 with the old director joins |
 | `podcast-3host-twostage.m4a` | 5:10, the alternate: VibeVoice's timing, each turn re-voiced in the host's own voice (IndexTTS-2.5), no back-channels, no overlaps, one shared room |
 | `podcast-3host-twostage-dry.m4a` | the same re-voice before the joins, chatter and room were fixed, for the A/B |
 | `podcast-3host-mia.m4a` | 4:56, 1006 words, Marques/Andrew/David, −16 LUFS |
-| `excerpt-onevoice.m4a` | 86 s: the buy advice through “everybody’s on a video call” |
+| `excerpt-onevoice.m4a` | 78 s: the buy advice through “everybody’s on a video call”, uncut |
+| `excerpt-onevoice-seam.m4a` | 86 s: the same beat with the seam gaps |
 | `excerpt-onevoice-v1.m4a` | 78 s: the same beat in the v1 script |
 | `excerpt-onevoice-director.m4a` | 55 s: turns 5–10 with the old director joins |
 | `excerpt-3host.m4a` | 60 s of the per-line cut, for a quick A/B |
@@ -119,14 +121,18 @@ driving VibeVoice 7B over the whole script with one reference per speaker. It
 gets the recorded spectrum almost free (1.10 dB mean band error against 2.13 for
 the mixed build) and landed at 2.1 % WER on the old script, but it imposes its
 own idea of a podcast host's pitch. With the corpus-clip prompts (`refc`) on the
-rewritten script it lands at identity 0.763 and −0.3 / −0.5 / −0.9 st against
-the corpus medians, 3.5 % raw word error (1.9 % once numerals are canonicalized;
-the rest is `M5` tokenized as two words and two inserted words). The raw
-render is 98 % talk with no gaps between turns. A gap pass (`tools/seam.py`) cuts at the quietest
-sample around each boundary and fills the pause with the render's own room at
-the same level, then retimes 0.90×: 81 % talk, 0.56 s median gap, and a median
-join step of 0.002 of peak against 0.123 for the old director pass. The joins
-were ours, not the model's.
+rewritten script it lands at identity 0.772 and −0.6 / −0.5 / −0.9 st against
+the corpus medians, 3.3 % raw word error (2.5 % once numerals are
+canonicalized; the rest is `M5` tokenized as two words and a few inserted
+words). The shipped cut retimes it 0.90× and leaves the model's own pauses
+alone: 95.5 % talk, 0.16 s median gap, 3.74 words/s of speech.
+
+The pauses were already in the render. `tools/seam.py` replaced them with
+0.30–0.70 s of flat room at every boundary, which on the v1 script's 42 turns
+read as breathing room and on the rewrite's 52 short turns put a half-second
+hole after nearly every line. That was the choppiness. The seam version is
+kept as `podcast-3host-onevoice-seam.m4a` (81 % talk, 0.56 s median gap) for
+the A/B.
 
 The script is written to the hosts' measured style rather than a generic
 podcast register: 940 words in 52 turns, 18-word median turn against 19–21 in

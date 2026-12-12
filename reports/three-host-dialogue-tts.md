@@ -266,7 +266,7 @@ the same way:
 | `refd` | `refc` filtered to ±1.2 st of the host's median | 0.749 | 113.7 / 152.9 / 101.9 | worse |
 | cfg 1.8 | `refa` | 0.763 | 121.2 / 81.9* / 83.0* | no |
 | seed 1 | `refa` | 0.759 | — | no |
-| 7B, rewrite | `refc` | 0.763 | 107.2 / 117.6 / 94.5 | ships |
+| 7B, rewrite | `refc` | 0.772 | 105.7 / 117.6 / 94.5 | ships |
 
 \* `measure.py`'s yin median, not the flowcheck estimator; not comparable down
 the column, only across rows. The v1 row is 0.792 for Andrew on the same
@@ -279,9 +279,9 @@ the runs the way the ear does — on the v1 script `refc` was the highest-scorin
 build on this page and lost the A/B to `refa`.
 
 The rewrite flipped that. Shorter turns pull `refa` down to 0.725 identity; on
-the same script `refc` holds 0.763 on the shipped chain and 0.770 on the direct
-render, and because its clips sit closer to each host's own median it also
-closes the register gap: −0.3 / −0.5 / −0.9 st against +1.9 / −0.7 / +2.1 for
+the same script `refc` holds 0.772 on the shipped uncut chain (0.763 with the
+seam cuts), and because its clips sit closer to each host's own median it also
+closes the register gap: −0.6 / −0.5 / −0.9 st against +1.9 / −0.7 / +2.1 for
 `refa` on v1. So the shipped cut uses `refc`, and the earlier pitch paragraph
 describes the v1 build rather than this one.
 
@@ -306,12 +306,25 @@ padding, and fills the longer pause with flat 60 ms windows taken from the
 render's own silence, normalised to the level of the cut points. Both sides of
 a join are then the same voice in the same room. At the cut itself the sample
 step is at most 0.004 of peak (median 0.002); the old director pass measured
-0.123 there. On the shipped file that gives 285 s, identity 0.763 across the
+0.123 there. On the seam build that gives 285 s, identity 0.763 across the
 51 turns long enough to embed, 81 % talk, gap p50 0.56 s. Two boundaries in
 this render have no quiet run at all (the turns truly touch); those are left
 uncut rather than opening a word. The v1 cut is kept as
 `podcast-3host-onevoice-v1.m4a`, and its old-director version as
 `podcast-3host-onevoice-director.m4a`, for the A/B.
+
+### The render already pauses
+
+`seam.py` was the right fix for the 42-turn v1 cut: the model's own gaps are
+short and that performance was relentless. On the 52-turn rewrite the same
+pass overcorrects. The direct render already carries 10.4 s of pauses across
+51 boundaries — median 0.16 s, p90 0.40 s — and after the 0.90× retime that is
+0.18 s and 0.44 s, 95.5 % talk. Cutting every boundary and replacing that
+rhythm with 0.30–0.70 s of flat room puts a hole after nearly every line,
+which is the choppiness. The shipped cut now leaves the pauses alone: 258 s,
+identity 0.772 (up from 0.763 with the cuts), 3.74 words/s, 95.5 % talk, gap
+p50 0.16 s. The seam build is kept as `podcast-3host-onevoice-seam.m4a`; it
+is the one to use if the uncut flow reads too fast, but not as the default.
 
 ### What the systems that sound human do
 
@@ -360,18 +373,20 @@ against the launch coverage.
 The voice did not come for free. With the old `refa` prompts the new script
 measured 0.725 identity, the short turns dragging the embeddings down and the
 timbre drifting; the corpus-clip prompts (`refc`) on the same script measure
-0.763 with register −0.3 / −0.5 / −0.9 st against the corpus medians. That is
+0.772 with register −0.6 / −0.5 / −0.9 st against the corpus medians. That is
 why the shipped cut uses `refc` even though the previous, longer script
-preferred `refa`. `podcast-3host-onevoice-v1.m4a` is the old script on the
-same voice chain, for the A/B.
+preferred `refa`. `podcast-3host-onevoice-v1.m4a` is the old script on the old
+prompts, for the A/B.
 
 ## What ships
 
-- `podcast-3host-onevoice.m4a` — 285 s. The shipped sound: the rewritten
-  940-word script, VibeVoice 7B in one pass with the `refc` prompts,
-  `seam.py` gaps, retimed 0.90×. Identity 0.763, register −0.3 / −0.5 / −0.9
-  st, 81 % talk, 0.56 s median gap. The performance is the model's, which is
-  why it sounds like people.
+- `podcast-3host-onevoice.m4a` — 258 s. The shipped sound: the rewritten
+  940-word script, VibeVoice 7B in one pass with the `refc` prompts, no cuts,
+  retimed 0.90×. Identity 0.772, register −0.6 / −0.5 / −0.9 st, 95.5 % talk,
+  0.16 s median gap. The performance is the model's, which is why it sounds
+  like people.
+- `podcast-3host-onevoice-seam.m4a` — 285 s, the same render with `seam.py`
+  gaps: identity 0.763, 81 % talk, 0.56 s median gap. The gap A/B.
 - `podcast-3host-onevoice-v1.m4a` — 296 s, the v1 script on the old
   `refa` prompts, for the script A/B.
 - `podcast-3host-onevoice-director.m4a` — 305 s, v1 with the old director
@@ -384,9 +399,10 @@ same voice chain, for the A/B.
   chatter and room were fixed. Kept for the A/B.
 - `podcast-3host-mia.m4a` — 296 s, per-line build. Identity 0.789, register
   within 0.7 st, dwell within 5 points, noise floor −54 dBFS.
-- `excerpt-onevoice.m4a` (86 s) and `excerpt-onevoice-v1.m4a` (78 s) — the
-  buy advice through “everybody’s on a video call”, old script against new; also
-  `excerpt-onevoice-director.m4a` (55 s) for the join A/B, and
+- `excerpt-onevoice.m4a` (78 s), `excerpt-onevoice-seam.m4a` (86 s) and
+  `excerpt-onevoice-v1.m4a` (78 s) — the buy advice through “everybody’s on a
+  video call”, uncut against seam against the v1 script; also
+  `excerpt-onevoice-director.m4a` (55 s) for the old join A/B, and
   `excerpt-twostage.m4a` (53 s) for the two-stage.
 
 ## Where this points

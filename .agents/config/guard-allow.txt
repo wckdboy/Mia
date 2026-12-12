@@ -15,3 +15,5 @@ samples/podcast-3host-onevoice-director.m4a
 samples/excerpt-onevoice-director.m4a
 samples/podcast-3host-onevoice-v1.m4a
 samples/excerpt-onevoice-v1.m4a
+samples/podcast-3host-onevoice-seam.m4a
+samples/excerpt-onevoice-seam.m4a
