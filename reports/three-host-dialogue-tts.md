@@ -372,8 +372,8 @@ same voice chain, for the A/B.
   `seam.py` gaps, retimed 0.90×. Identity 0.763, register −0.3 / −0.5 / −0.9
   st, 81 % talk, 0.56 s median gap. The performance is the model's, which is
   why it sounds like people.
-- `podcast-3host-onevoice-v1.m4a` — 296 s, the previous script on the same
-  voice chain, for the script A/B.
+- `podcast-3host-onevoice-v1.m4a` — 296 s, the v1 script on the old
+  `refa` prompts, for the script A/B.
 - `podcast-3host-onevoice-director.m4a` — 305 s, v1 with the old director
   pass, kept for the join A/B.
 - `podcast-3host-twostage.m4a` — 310 s, the alternate. VibeVoice's timing,
@@ -384,8 +384,8 @@ same voice chain, for the A/B.
   chatter and room were fixed. Kept for the A/B.
 - `podcast-3host-mia.m4a` — 296 s, per-line build. Identity 0.789, register
   within 0.7 st, dwell within 5 points, noise floor −54 dBFS.
-- `excerpt-onevoice.m4a` (78 s) and `excerpt-onevoice-v1.m4a` (78 s) — the
-  buy advice through the fan story, old script against new; also
+- `excerpt-onevoice.m4a` (86 s) and `excerpt-onevoice-v1.m4a` (78 s) — the
+  buy advice through “everybody’s on a video call”, old script against new; also
   `excerpt-onevoice-director.m4a` (55 s) for the join A/B, and
   `excerpt-twostage.m4a` (53 s) for the two-stage.
 

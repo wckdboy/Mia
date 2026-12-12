@@ -95,12 +95,12 @@ host's own voice. The output is in `samples/`:
 | file | what |
 |---|---|
 | `podcast-3host-onevoice.m4a` | 4:45, the shipped sound: the rewritten 940-word script, VibeVoice 7B in one pass with the corpus-clip prompts, `seam.py` gaps, retimed 0.90× |
-| `podcast-3host-onevoice-v1.m4a` | 4:56, the previous script with the same voice and joins, for the script A/B |
+| `podcast-3host-onevoice-v1.m4a` | 4:56, the v1 script on the old `refa` prompts, for the script A/B |
 | `podcast-3host-onevoice-director.m4a` | 5:05, v1 with the old director joins |
 | `podcast-3host-twostage.m4a` | 5:10, the alternate: VibeVoice's timing, each turn re-voiced in the host's own voice (IndexTTS-2.5), no back-channels, no overlaps, one shared room |
 | `podcast-3host-twostage-dry.m4a` | the same re-voice before the joins, chatter and room were fixed, for the A/B |
 | `podcast-3host-mia.m4a` | 4:56, 1006 words, Marques/Andrew/David, −16 LUFS |
-| `excerpt-onevoice.m4a` | 78 s: the buy advice through the fan story |
+| `excerpt-onevoice.m4a` | 86 s: the buy advice through “everybody’s on a video call” |
 | `excerpt-onevoice-v1.m4a` | 78 s: the same beat in the v1 script |
 | `excerpt-onevoice-director.m4a` | 55 s: turns 5–10 with the old director joins |
 | `excerpt-3host.m4a` | 60 s of the per-line cut, for a quick A/B |
