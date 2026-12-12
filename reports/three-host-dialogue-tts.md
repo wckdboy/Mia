@@ -297,8 +297,9 @@ direction ("lower, more relaxed").
   chatter and room were fixed. Kept for the A/B.
 - `podcast-3host-mia.m4a` — 296 s, per-line build. Identity 0.789, register
   within 0.7 st, dwell within 5 points, noise floor −54 dBFS.
-- `excerpt-onevoice.m4a`, `excerpt-3host.m4a`, `excerpt-twostage.m4a` — 60 s
-  each, for the A/B.
+- `excerpt-onevoice.m4a` (56 s) and `excerpt-twostage.m4a` (53 s) — the same
+  six turns from each cut, for the A/B; `excerpt-3host.m4a` is 60 s of the
+  per-line build.
 
 ## Where this points
 

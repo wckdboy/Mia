@@ -98,9 +98,9 @@ host's own voice. The output is in `samples/`:
 | `podcast-3host-twostage.m4a` | 5:10, the alternate: VibeVoice's timing, each turn re-voiced in the host's own voice (IndexTTS-2.5), no back-channels, no overlaps, one shared room |
 | `podcast-3host-twostage-dry.m4a` | the same re-voice before the joins, chatter and room were fixed, for the A/B |
 | `podcast-3host-mia.m4a` | 4:56, 1006 words, Marques/Andrew/David, −16 LUFS |
-| `excerpt-onevoice.m4a` | 60 s of the shipped one-pass cut |
+| `excerpt-onevoice.m4a` | 56 s: turns 5–10 of the shipped cut |
 | `excerpt-3host.m4a` | 60 s of the per-line cut, for a quick A/B |
-| `excerpt-twostage.m4a` | the same 60 s from the two-stage cut |
+| `excerpt-twostage.m4a` | 53 s: the same six turns from the two-stage cut, for the A/B |
 | `podcast-5min-mia.m4a` | 4:43, 928 words, the earlier five-host cut |
 | `voice-check-mia.m4a` | 68 s: each host's real audio, then the clone |
 | `excerpt-70s.m4a` | 72 s from the five-host cut |
