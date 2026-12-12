@@ -27,6 +27,7 @@ import json
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -211,6 +212,9 @@ def render(args) -> int:
         return 1
     work.mkdir(parents=True, exist_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
+    script_copy = work / f"episode-{sha256(ep_path)[:8]}.json"
+    if not args.dry_run and not script_copy.exists():
+        shutil.copyfile(ep_path, script_copy)
 
     direct = work / "direct.wav"
     plan = work / "plan.json"
@@ -270,6 +274,7 @@ def render(args) -> int:
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "episode": str(ep_path),
         "episode_sha256": sha256(ep_path),
+        "episode_copy": str(script_copy),
         "voice_pack": cast["_path"],
         "cast": cast.get("id", slug),
         "hosts": [h["name"] for h in cast["hosts"] if h["name"] in m["speakers"]],

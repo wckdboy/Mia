@@ -17,8 +17,9 @@ Make an episode from a script, with the cloned Waveform hosts.
 | `m5-macbook-pro.txt` | the transcript, one turn per paragraph |
 | `m5-macbook-pro.json` | the manifest: cast, refs, model, seed, speed, hashes, duration, script warnings |
 
-Intermediates stay in `build/m5-macbook-pro/` (`direct.wav`, `plan.json`) so a
-second pass can reuse the render with `--resume`.
+Intermediates stay in `build/m5-macbook-pro/` (`direct.wav`, `plan.json`, and a
+content-addressed copy of the script) so a second pass can reuse the render
+with `--resume`.
 
 ## What the defaults do
 
